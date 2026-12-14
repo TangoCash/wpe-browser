@@ -11,11 +11,10 @@
  *     --enable-script-debugging   the polyfill's and the video script's log
  *
  * One transparent web view, drawn by the GPU through libWPEBackend-stb
- * (backend/), the video plane of the receiver below it. The HbbTV/OIPF API
- * comes from the polyfill (js/hbbtv_polyfill.js), video goes to the
- * receiver's player (js/hbbtv_nativevideo.js, player.c), the remote
- * control is the browser's while it runs (input.c). The page's console
- * goes to stderr.
+ * (backend/), the video plane of the receiver below it. What makes it an
+ * HbbTV view (the polyfill's API, video on neutrino's player, the keys) is
+ * in hbbtv.c; the remote control is the browser's while it runs (input.c).
+ * The page's console goes to stderr.
  */
 #include "browser.h"
 
@@ -53,124 +52,6 @@ static gboolean on_signal(gpointer d)
 	(void)d;
 	browser_quit();
 	return G_SOURCE_REMOVE;
-}
-
-/* ---- the page ------------------------------------------------------ */
-
-/* the polyfill's channel to the browser is the document title */
-static void on_title(GObject *o, GParamSpec *p, gpointer d)
-{
-	(void)p; (void)d;
-	const char *title = webkit_web_view_get_title(WEBKIT_WEB_VIEW(o));
-	if (!title)
-		return;
-	if (g_str_has_prefix(title, "createApplication:")) {
-		const char *uri = title + strlen("createApplication:");
-		fprintf(stderr, "createApplication %s\n", uri);
-		webkit_web_view_load_uri(view, uri);
-	}
-}
-
-static const char kLoadedJs[] =
-	"document.body&&document.body.style.setProperty('overflow','hidden');"
-	"['appmgr','oipfcfg','oipfCap','oipfDrm'].forEach(function(id){var e=document.getElementById(id);"
-	"if(e)e.style.setProperty('visibility','hidden');});";
-
-static void on_load_changed(WebKitWebView *v, WebKitLoadEvent e, gpointer d)
-{
-	(void)d;
-	if (e == WEBKIT_LOAD_STARTED) {
-		/* a new page: what the last one played stops */
-		player_stop();
-	} else if (e == WEBKIT_LOAD_FINISHED) {
-		fprintf(stderr, "loaded %s\n", webkit_web_view_get_uri(v));
-		webkit_web_view_evaluate_javascript(v, kLoadedJs, -1, NULL, NULL, NULL, NULL, NULL);
-	}
-}
-
-static gboolean on_load_failed(WebKitWebView *v, WebKitLoadEvent e, const char *uri, GError *err, gpointer d)
-{
-	(void)v; (void)e; (void)d;
-	fprintf(stderr, "load %s failed: %s\n", uri, err ? err->message : "?");
-	return FALSE;
-}
-
-static void on_process_gone(WebKitWebView *v, WebKitWebProcessTerminationReason r, gpointer d)
-{
-	(void)d;
-	fprintf(stderr, "web process gone (%d), loading again\n", r);
-	player_stop();
-	webkit_web_view_reload(v);
-}
-
-/* HbbTV applications come as application/vnd.hbbtv.xhtml+xml (CE-HTML ones
- * as application/ce-html+xml), which WebKit does not show and drops: XML
- * types are shown as XML documents (their XHTML elements are HTML ones) */
-static gboolean on_decide_policy(WebKitWebView *v, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type, gpointer d)
-{
-	(void)v; (void)d;
-	if (type != WEBKIT_POLICY_DECISION_TYPE_RESPONSE)
-		return FALSE;
-	WebKitResponsePolicyDecision *rd = WEBKIT_RESPONSE_POLICY_DECISION(decision);
-	if (webkit_response_policy_decision_is_mime_type_supported(rd))
-		return FALSE;
-	const char *mime = webkit_uri_response_get_mime_type(webkit_response_policy_decision_get_response(rd));
-	if (!mime || !g_str_has_suffix(mime, "+xml"))
-		return FALSE;
-	webkit_policy_decision_use(decision);
-	return TRUE;
-}
-
-/* windows the page opens are loaded in its place: one view only */
-static WebKitWebView *on_create(WebKitWebView *v, WebKitNavigationAction *a, gpointer d)
-{
-	(void)d;
-	WebKitURIRequest *req = webkit_navigation_action_get_request(a);
-	if (req)
-		webkit_web_view_load_uri(v, webkit_uri_request_get_uri(req));
-	return NULL;
-}
-
-/* ---- the page's console -------------------------------------------- */
-
-static void on_console(WebKitUserContentManager *m, JSCValue *v, gpointer d)
-{
-	(void)m; (void)d;
-	char *t = jsc_value_to_string(v);
-	fprintf(stderr, "js %s\n", t);
-	g_free(t);
-}
-
-static const char kConsoleJs[] =
-	"(function(){if(!window.webkit||!webkit.messageHandlers.console)return;"
-	"for(const l of ['info','log','warn','error']){const o=console[l];"
-	"console[l]=function(...a){try{webkit.messageHandlers.console.postMessage(l+': '+a.map(String).join(' '))}catch(e){}"
-	"return o.apply(console,a)}}"
-	"window.addEventListener('error',function(e){try{webkit.messageHandlers.console.postMessage("
-	"'error: '+e.message+' ('+e.filename+':'+e.lineno+')')}catch(x){}})})()";
-
-/* ---- scripts ------------------------------------------------------- */
-
-static void add_script(WebKitUserContentManager *ucm, const char *source, WebKitUserContentInjectedFrames frames)
-{
-	WebKitUserScript *us = webkit_user_script_new(source, frames, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
-	webkit_user_content_manager_add_script(ucm, us);
-	webkit_user_script_unref(us);
-}
-
-static void add_script_file(WebKitUserContentManager *ucm, const char *name, WebKitUserContentInjectedFrames frames)
-{
-	char *path = g_build_filename(data_dir, name, NULL);
-	char *source = NULL;
-	GError *err = NULL;
-	if (g_file_get_contents(path, &source, NULL, &err)) {
-		add_script(ucm, source, frames);
-		g_free(source);
-	} else {
-		fprintf(stderr, "script %s: %s\n", path, err->message);
-		g_error_free(err);
-	}
-	g_free(path);
 }
 
 /* ---- screenshots ----------------------------------------------------- */
@@ -233,6 +114,8 @@ static void eval_done(GObject *o, GAsyncResult *res, gpointer d)
 
 static void command(const char *line)
 {
+	if (!view)
+		return;
 	if (!strcmp(line, "screenshot"))
 		webkit_web_view_get_snapshot(view, WEBKIT_SNAPSHOT_REGION_VISIBLE, WEBKIT_SNAPSHOT_OPTIONS_TRANSPARENT_BACKGROUND, NULL,
 					     snapshot_done, NULL);
@@ -274,13 +157,32 @@ static void command_start(void)
 		g_unix_fd_add(fd, G_IO_IN, on_command, NULL);
 }
 
+/* ---- the view ------------------------------------------------------ */
+
+static struct {
+	HbbtvOptions options;
+	const char *url;
+	unsigned width, height;
+} start;
+
+static void start_view(WebKitUserContentFilter *filter, void *d)
+{
+	(void)d;
+	start.options.filter = filter;
+	WebKitWebViewBackend *backend = webkit_web_view_backend_new(wpe_stb_view_backend_create(start.width, start.height), NULL, NULL);
+	view = hbbtv_view_new(backend, NULL, NULL, &start.options);
+	if (filter)
+		webkit_user_content_filter_unref(filter);
+	webkit_web_view_load_uri(view, start.url);
+}
+
 /* ---- main ---------------------------------------------------------- */
 
 static void usage(const char *name)
 {
 	fprintf(stderr,
 		"usage: %s [--onid N --tsid N --sid N] [--lang LANG] [--size WxH] [--data DIR]\n"
-		"       [--command-fifo PATH] [--screen-file PATH] [--enable-script-debugging] URL\n",
+		"       [--command-fifo PATH] [--screen-file PATH] [--enable-script-debugging] [--allow-local] URL\n",
 		name);
 }
 
@@ -289,13 +191,15 @@ int main(int argc, char **argv)
 	const char *url = NULL, *lang = "DEU";
 	int onid = -1, tsid = -1, sid = -1;
 	unsigned width = 1280, height = 720;
-	gboolean debug = FALSE;
+	gboolean debug = FALSE, allow_local = FALSE;
 
 	for (int i = 1; i < argc; i++) {
 		const char *a = argv[i];
 		const char *v = i + 1 < argc ? argv[i + 1] : NULL;
 		if (!strcmp(a, "--enable-script-debugging"))
 			debug = TRUE;
+		else if (!strcmp(a, "--allow-local"))
+			allow_local = TRUE;
 		else if (!strcmp(a, "--help") || !strcmp(a, "-h")) {
 			usage(argv[0]);
 			return 0;
@@ -354,68 +258,24 @@ int main(int argc, char **argv)
 
 	uint32_t view_width = width, view_height = height;
 	wpe_stb_view_size(&view_width, &view_height);
-	WebKitWebViewBackend *backend = webkit_web_view_backend_new(wpe_stb_view_backend_create(width, height), NULL, NULL);
-	WebKitNetworkSession *session = webkit_network_session_new_ephemeral();
-	WebKitSettings *settings = webkit_settings_new_with_settings(
-		"enable-write-console-messages-to-stdout", FALSE,
-		"enable-developer-extras", FALSE,
-		"enable-spatial-navigation", TRUE,
-		"media-playback-requires-user-gesture", FALSE,
-		"allow-file-access-from-file-urls", TRUE,
-		"allow-universal-access-from-file-urls", TRUE,
-		"disable-web-security", TRUE,
-		"javascript-can-open-windows-automatically", TRUE,
-		"enable-page-cache", FALSE,
-		NULL);
-	char *ua = g_strdup_printf("%s HbbTV/1.4.1 (+DRM;;;;;) SmartTV2015", webkit_settings_get_user_agent(settings));
-	webkit_settings_set_user_agent(settings, ua);
-	g_free(ua);
-
-	WebKitUserContentManager *ucm = webkit_user_content_manager_new();
-	webkit_user_content_manager_register_script_message_handler(ucm, "console", NULL);
-	g_signal_connect(ucm, "script-message-received::console", G_CALLBACK(on_console), NULL);
-	player_register(ucm);
-	add_script(ucm, kConsoleJs, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
-	/* what the polyfill reads: the channel, the language, its log */
-	char *setup = g_strdup_printf(
-		"window.HBBTV_POLYFILL_NS=window.HBBTV_POLYFILL_NS||{};"
-		"window.HBBTV_POLYFILL_NS.preferredLanguage='%s';"
-		"window.HBBTV_POLYFILL_DEBUG=%s;",
-		lang, debug ? "true" : "false");
-	if (onid >= 0 && tsid >= 0 && sid >= 0) {
-		char *channel = g_strdup_printf("%swindow.HBBTV_POLYFILL_NS.currentChannel={'TYPE_TV':12,'channelType':12,"
-						"'onid':%d,'tsid':%d,'sid':%d,'name':'','ccid':'ccid:dvb.0','dsd':''};",
-						setup, onid, tsid, sid);
-		g_free(setup);
-		setup = channel;
-	}
-	add_script(ucm, setup, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
-	g_free(setup);
-	/* XHTML elements in the XML documents of the applications, before
-	   anything creates elements */
-	add_script_file(ucm, "hbbtv_xhtml.js", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
-	/* before the polyfill, which builds its OIPF players on <video> */
-	add_script_file(ucm, "hbbtv_nativevideo.js", WEBKIT_USER_CONTENT_INJECT_TOP_FRAME);
-	add_script_file(ucm, "xmlhttprequest_quirks.js", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
-	add_script_file(ucm, "hbbtv_polyfill.js", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
-
-	view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "backend", backend, "network-session", session, "settings", settings,
-					    "user-content-manager", ucm, NULL));
-	WebKitColor transparent = {0, 0, 0, 0};
-	webkit_web_view_set_background_color(view, &transparent);
-	/* the applications are laid out for 1280x720: a larger page (the Mali
-	   backend takes the framebuffer's size) is zoomed, the viewport with
-	   it, so that the page still measures 1280 wide */
-	if (view_width > 1280) {
-		webkit_web_view_set_zoom_level(view, view_width / 1280.0);
-		fprintf(stderr, "page %ux%u, zoom %.2f\n", view_width, view_height, view_width / 1280.0);
-	}
-	g_signal_connect(view, "notify::title", G_CALLBACK(on_title), NULL);
-	g_signal_connect(view, "load-changed", G_CALLBACK(on_load_changed), NULL);
-	g_signal_connect(view, "load-failed", G_CALLBACK(on_load_failed), NULL);
-	g_signal_connect(view, "web-process-terminated", G_CALLBACK(on_process_gone), NULL);
-	g_signal_connect(view, "create", G_CALLBACK(on_create), NULL);
-	g_signal_connect(view, "decide-policy", G_CALLBACK(on_decide_policy), NULL);
+	start.options.data_dir = data_dir;
+	start.options.lang = lang;
+	start.options.onid = onid;
+	start.options.tsid = tsid;
+	start.options.sid = sid;
+	start.options.debug = debug;
+	start.options.view_width = view_width;
+	/* neutrino's API; the token from whoever started the browser */
+	start.options.api_port = 80;
+	start.options.api_path = "/api/v1/hbbtv";
+	start.options.api_token = getenv("HBBTV_TOKEN");
+	start.url = url;
+	start.width = width;
+	start.height = height;
+	if (allow_local)
+		start_view(NULL, NULL);
+	else
+		hbbtv_filter_new("/tmp/wpe-browser.filters", start_view, NULL);
 
 	input_start();
 	command_start();
@@ -423,13 +283,14 @@ int main(int argc, char **argv)
 	g_unix_signal_add(SIGINT, on_signal, NULL);
 	g_unix_signal_add(SIGHUP, on_signal, NULL);
 
-	webkit_web_view_load_uri(view, url);
 	g_main_loop_run(loop);
 
 	fprintf(stderr, "quit\n");
 	input_stop();
-	player_stop();
 	unlink(command_fifo);
-	g_object_unref(view);
+	if (view) {
+		hbbtv_view_stop_player(view);
+		g_object_unref(view);
+	}
 	return 0;
 }

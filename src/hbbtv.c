@@ -1,0 +1,631 @@
+/* wpe-hbbtv: an HbbTV application in a WPE WebKit web view (hbbtv.h).
+ *
+ * The page: the polyfill's HbbTV/OIPF API (js/hbbtv_polyfill.js) with the
+ * channel and language it reads, the XHTML of the applications
+ * (js/hbbtv_xhtml.js, application/vnd.hbbtv.xhtml+xml shown as XML), the
+ * native video (js/hbbtv_nativevideo.js) and the console on stderr.
+ *
+ * The player: the page posts {method, path, body} to the message handler
+ * "hbbtvPlayer"; the request goes to the receiver's API on the box itself
+ * (HbbtvOptions.api_*). The answer's body comes back as the result of the
+ * message on a 2xx, an error otherwise. The token is added here: the page
+ * never sees it. Requests run in a thread, the main loop goes on.
+ *
+ * The keys: keydown (pressed, repeated) and keyup (released) with the
+ * HbbTV key codes (VK_*, as the polyfill defines them); some applications
+ * act on the release, to tell long presses. OK also clicks the focused
+ * element. BACK goes to the application first, then to the history; with
+ * neither, a hint shows how to quit.
+ */
+#include "hbbtv.h"
+
+#include <arpa/inet.h>
+#include <linux/input.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#ifndef DATADIR
+#define DATADIR "/usr/share/wpe-browser"
+#endif
+
+/* ---- the state of a view ---------------------------------------------- */
+
+/* shared with the player requests still running when the view goes */
+struct state {
+	unsigned api_port;
+	char *api_path, *api_token;
+	gboolean playing; /* a play went through and no stop since (main loop) */
+	gboolean hint_shown;
+	gboolean pause_next; /* the one play/pause key of some remotes */
+	const void *playpause_down;
+};
+
+static void state_clear(gpointer p)
+{
+	struct state *s = p;
+	g_free(s->api_path);
+	g_free(s->api_token);
+}
+
+static void state_unref(gpointer p)
+{
+	g_atomic_rc_box_release_full(p, state_clear);
+}
+
+static struct state *state_of(WebKitWebView *v)
+{
+	return g_object_get_data(G_OBJECT(v), "wpe-hbbtv");
+}
+
+/* ---- the player --------------------------------------------------------- */
+
+struct request {
+	struct state *state;
+	char *method, *path, *body;
+	WebKitScriptMessageReply *reply;
+	JSCContext *context;
+	/* result */
+	int status;
+	GString *answer;
+};
+
+static void request_free(struct request *r)
+{
+	state_unref(r->state);
+	g_free(r->method);
+	g_free(r->path);
+	g_free(r->body);
+	if (r->reply)
+		webkit_script_message_reply_unref(r->reply);
+	if (r->context)
+		g_object_unref(r->context);
+	if (r->answer)
+		g_string_free(r->answer, TRUE);
+	g_free(r);
+}
+
+/* HTTP/1.0 to the box itself; the status, the body in *answer */
+static int api(const struct state *s, const char *method, const char *path, const char *body, GString *answer)
+{
+	int status = 0;
+	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return 0;
+	struct timeval tv = {5, 0};
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(s->api_port);
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+		GString *req = g_string_new(NULL);
+		size_t len = body ? strlen(body) : 0;
+		g_string_append_printf(req, "%s %s%s HTTP/1.0\r\nHost: 127.0.0.1\r\n", method, s->api_path, path);
+		if (s->api_token && *s->api_token)
+			g_string_append_printf(req, "Authorization: Bearer %s\r\n", s->api_token);
+		if (len)
+			g_string_append(req, "Content-Type: application/json\r\n");
+		g_string_append_printf(req, "Content-Length: %zu\r\n\r\n", len);
+		if (len)
+			g_string_append_len(req, body, len);
+		if (write(fd, req->str, req->len) == (ssize_t)req->len) {
+			GString *resp = g_string_new(NULL);
+			char buf[1024];
+			ssize_t n;
+			while ((n = read(fd, buf, sizeof(buf))) > 0)
+				g_string_append_len(resp, buf, n);
+			const char *split = strstr(resp->str, "\r\n\r\n");
+			if (sscanf(resp->str, "HTTP/1.%*d %d", &status) != 1)
+				status = 0;
+			if (answer && split)
+				g_string_assign(answer, split + 4);
+			if (status < 200 || status > 299) {
+				const char *eol = strstr(resp->str, "\r\n");
+				fprintf(stderr, "player: %s %s: %.*s\n", method, path, eol ? (int)(eol - resp->str) : 40, resp->str);
+			}
+			g_string_free(resp, TRUE);
+		}
+		g_string_free(req, TRUE);
+	}
+	close(fd);
+	return status;
+}
+
+static void request_thread(GTask *task, gpointer source, gpointer data, GCancellable *c)
+{
+	(void)source; (void)c;
+	struct request *r = data;
+	r->answer = g_string_new(NULL);
+	r->status = api(r->state, r->method, r->path, r->body, r->answer);
+	g_task_return_boolean(task, TRUE);
+}
+
+static void request_done(GObject *source, GAsyncResult *res, gpointer d)
+{
+	(void)source; (void)d;
+	struct request *r = g_task_get_task_data(G_TASK(res));
+	gboolean ok = r->status >= 200 && r->status <= 299;
+	if (ok && !strcmp(r->method, "POST")) {
+		if (!strcmp(r->path, "/play"))
+			r->state->playing = TRUE;
+		else if (!strcmp(r->path, "/stop"))
+			r->state->playing = FALSE;
+	}
+	if (ok) {
+		g_strstrip(r->answer->str);
+		JSCValue *v = jsc_value_new_string(r->context, r->answer->str);
+		webkit_script_message_reply_return_value(r->reply, v);
+		g_object_unref(v);
+	} else {
+		char *msg = r->status ? g_strdup_printf("HTTP %d", r->status) : g_strdup("no answer");
+		webkit_script_message_reply_return_error_message(r->reply, msg);
+		g_free(msg);
+	}
+}
+
+static char *property(JSCValue *obj, const char *name)
+{
+	JSCValue *v = jsc_value_object_get_property(obj, name);
+	char *s = v && jsc_value_is_string(v) ? jsc_value_to_string(v) : NULL;
+	if (v)
+		g_object_unref(v);
+	return s;
+}
+
+/* "" or /word: the routes of the API, nothing else */
+static gboolean valid_path(const char *p)
+{
+	if (!*p)
+		return TRUE;
+	if (*p != '/' || strlen(p) > 32)
+		return FALSE;
+	for (p++; *p; p++)
+		if (!g_ascii_islower(*p))
+			return FALSE;
+	return TRUE;
+}
+
+static gboolean on_player_message(WebKitUserContentManager *m, JSCValue *value, WebKitScriptMessageReply *reply, gpointer d)
+{
+	(void)m;
+	if (!jsc_value_is_object(value)) {
+		webkit_script_message_reply_return_error_message(reply, "bad request");
+		return TRUE;
+	}
+	struct request *r = g_new0(struct request, 1);
+	r->state = g_atomic_rc_box_acquire(d);
+	r->method = property(value, "method");
+	r->path = property(value, "path");
+	r->body = property(value, "body");
+	if (!r->method || !r->path || (strcmp(r->method, "GET") && strcmp(r->method, "POST")) || !valid_path(r->path)) {
+		webkit_script_message_reply_return_error_message(reply, "bad request");
+		request_free(r);
+		return TRUE;
+	}
+	r->reply = webkit_script_message_reply_ref(reply);
+	r->context = g_object_ref(jsc_value_get_context(value));
+	GTask *task = g_task_new(NULL, NULL, request_done, NULL);
+	g_task_set_task_data(task, r, (GDestroyNotify)request_free);
+	g_task_run_in_thread(task, request_thread);
+	g_object_unref(task);
+	return TRUE;
+}
+
+void hbbtv_view_stop_player(WebKitWebView *view)
+{
+	struct state *s = state_of(view);
+	if (!s || !s->playing)
+		return;
+	s->playing = FALSE;
+	/* also brings live TV back */
+	api(s, "POST", "/stop", NULL, NULL);
+}
+
+/* ---- the keys ------------------------------------------------------------ */
+
+struct key {
+	unsigned short code; /* linux/input.h */
+	const char *vk;      /* the HbbTV name */
+	int value;           /* its key code (CEA-2014) */
+};
+
+static const struct key keys[] = {
+	{KEY_RED, "VK_RED", 403},
+	{KEY_GREEN, "VK_GREEN", 404},
+	{KEY_YELLOW, "VK_YELLOW", 405},
+	{KEY_BLUE, "VK_BLUE", 406},
+	{KEY_LEFT, "VK_LEFT", 37},
+	{KEY_UP, "VK_UP", 38},
+	{KEY_RIGHT, "VK_RIGHT", 39},
+	{KEY_DOWN, "VK_DOWN", 40},
+	{KEY_OK, "VK_ENTER", 13},
+	{KEY_ENTER, "VK_ENTER", 13},
+	{KEY_EXIT, "VK_BACK", 461},
+	{KEY_BACK, "VK_BACK", 461},
+	{KEY_HOME, "VK_BACK", 461},
+	{KEY_ESC, "VK_BACK", 461},
+	{KEY_0, "VK_0", 48},
+	{KEY_1, "VK_1", 49},
+	{KEY_2, "VK_2", 50},
+	{KEY_3, "VK_3", 51},
+	{KEY_4, "VK_4", 52},
+	{KEY_5, "VK_5", 53},
+	{KEY_6, "VK_6", 54},
+	{KEY_7, "VK_7", 55},
+	{KEY_8, "VK_8", 56},
+	{KEY_9, "VK_9", 57},
+	{KEY_PAUSE, "VK_PAUSE", 19},
+	{KEY_PLAY, "VK_PLAY", 415},
+	{KEY_STOP, "VK_STOP", 413},
+	{KEY_FASTFORWARD, "VK_FAST_FWD", 417},
+	{KEY_FORWARD, "VK_FAST_FWD", 417},
+	{KEY_REWIND, "VK_REWIND", 412},
+	{KEY_NEXT, "VK_NEXT", 425},
+	{KEY_PREVIOUS, "VK_PREV", 424},
+	{KEY_INFO, "VK_INFO", 457},
+	{KEY_TEXT, "VK_TELETEXT", 459},
+	{KEY_SUBTITLE, "VK_SUBTITLE", 460},
+	{KEY_PAGEUP, "VK_PAGE_UP", 33},
+	{KEY_PAGEDOWN, "VK_PAGE_DOWN", 34},
+};
+
+static void show_hint(WebKitWebView *v, gboolean show)
+{
+	state_of(v)->hint_shown = show;
+	char *js = g_strdup_printf(
+		"(function(show){var id='__wpe_hbbtv_quit_hint',d=document.getElementById(id);"
+		"if(!show){if(d)d.remove();return;}"
+		"if(!d){d=document.createElement('div');d.id=id;d.textContent='Press MENU to quit';"
+		"d.style.cssText='position:fixed;left:50%%;top:50%%;width:480px;height:120px;margin:-60px 0 0 -240px;"
+		"background:#000;color:#fff;font:32px sans-serif;line-height:120px;text-align:center;z-index:2147483647';"
+		"(document.body||document.documentElement).appendChild(d);}})(%s)",
+		show ? "true" : "false");
+	webkit_web_view_evaluate_javascript(v, js, -1, NULL, NULL, NULL, NULL, NULL);
+	g_free(js);
+}
+
+/* back: the application's own (it cancels the key), else the history; only
+ * with neither left the hint how to quit */
+static void back_done(GObject *o, GAsyncResult *res, gpointer d)
+{
+	(void)d;
+	WebKitWebView *v = WEBKIT_WEB_VIEW(o);
+	JSCValue *r = webkit_web_view_evaluate_javascript_finish(v, res, NULL);
+	gboolean handled = r && jsc_value_to_boolean(r);
+	if (r)
+		g_object_unref(r);
+	if (handled || !state_of(v))
+		return;
+	if (webkit_web_view_can_go_back(v)) {
+		webkit_web_view_go_back(v);
+		return;
+	}
+	show_hint(v, !state_of(v)->hint_shown);
+}
+
+static void send_key(WebKitWebView *v, const struct key *k, gboolean up)
+{
+	int value = k->value;
+	if (!up && state_of(v)->hint_shown && value != 461)
+		show_hint(v, FALSE);
+	char *js = g_strdup_printf(
+		"(function(){var k=(typeof window['%s']==='number')?window['%s']:%d;"
+		"var t=document.activeElement||document.body||document.documentElement;"
+		"var e=new KeyboardEvent('%s',{bubbles:true,cancelable:true,keyCode:k,which:k});"
+		"try{Object.defineProperty(e,'keyCode',{value:k});Object.defineProperty(e,'which',{value:k});}catch(x){}"
+		"var handled=!t.dispatchEvent(e);"
+		"if(k===13&&%d)t.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));"
+		"return handled;})()",
+		k->vk, k->vk, value, up ? "keyup" : "keydown", !up);
+	webkit_web_view_evaluate_javascript(v, js, -1, NULL, NULL, NULL, value == 461 && !up ? back_done : NULL, NULL);
+	g_free(js);
+}
+
+gboolean hbbtv_view_key(WebKitWebView *v, unsigned short code, int value)
+{
+	struct state *s = state_of(v);
+	if (!s)
+		return FALSE;
+	gboolean up = value == 0;
+	switch (code) {
+	case KEY_PLAYPAUSE: {
+		/* applications know VK_PLAY and VK_PAUSE (both in the HbbTV key set) */
+		static const struct key pause = {KEY_PAUSE, "VK_PAUSE", 19}, play = {KEY_PLAY, "VK_PLAY", 415};
+		if (up) {
+			if (s->playpause_down)
+				send_key(v, s->playpause_down, TRUE);
+			s->playpause_down = NULL;
+			return TRUE;
+		}
+		if (value == 1) {
+			s->playpause_down = s->pause_next ? &pause : &play;
+			s->pause_next = !s->pause_next;
+		}
+		if (s->playpause_down)
+			send_key(v, s->playpause_down, FALSE);
+		return TRUE;
+	}
+	case KEY_PAUSE:
+		s->pause_next = FALSE;
+		break;
+	case KEY_PLAY:
+		s->pause_next = TRUE;
+		break;
+	}
+	for (size_t i = 0; i < G_N_ELEMENTS(keys); i++)
+		if (keys[i].code == code) {
+			send_key(v, &keys[i], up);
+			return TRUE;
+		}
+	return FALSE;
+}
+
+/* ---- the page ------------------------------------------------------------- */
+
+/* the polyfill's channel to the browser is the document title */
+static void on_title(GObject *o, GParamSpec *p, gpointer d)
+{
+	(void)p; (void)d;
+	WebKitWebView *v = WEBKIT_WEB_VIEW(o);
+	const char *title = webkit_web_view_get_title(v);
+	if (!title || !g_str_has_prefix(title, "createApplication:"))
+		return;
+	const char *uri = title + strlen("createApplication:");
+	fprintf(stderr, "createApplication %s\n", uri);
+	webkit_web_view_load_uri(v, uri);
+}
+
+static const char kLoadedJs[] =
+	"document.body&&document.body.style.setProperty('overflow','hidden');"
+	"['appmgr','oipfcfg','oipfCap','oipfDrm'].forEach(function(id){var e=document.getElementById(id);"
+	"if(e)e.style.setProperty('visibility','hidden');});";
+
+static void on_load_changed(WebKitWebView *v, WebKitLoadEvent e, gpointer d)
+{
+	(void)d;
+	if (e == WEBKIT_LOAD_STARTED) {
+		/* a new page: what the last one played stops */
+		hbbtv_view_stop_player(v);
+	} else if (e == WEBKIT_LOAD_FINISHED) {
+		fprintf(stderr, "loaded %s\n", webkit_web_view_get_uri(v));
+		webkit_web_view_evaluate_javascript(v, kLoadedJs, -1, NULL, NULL, NULL, NULL, NULL);
+	}
+}
+
+static gboolean on_load_failed(WebKitWebView *v, WebKitLoadEvent e, const char *uri, GError *err, gpointer d)
+{
+	(void)v; (void)e; (void)d;
+	fprintf(stderr, "load %s failed: %s\n", uri, err ? err->message : "?");
+	return FALSE;
+}
+
+static void on_process_gone(WebKitWebView *v, WebKitWebProcessTerminationReason r, gpointer d)
+{
+	(void)d;
+	fprintf(stderr, "web process gone (%d), loading again\n", r);
+	hbbtv_view_stop_player(v);
+	webkit_web_view_reload(v);
+}
+
+/* HbbTV applications come as application/vnd.hbbtv.xhtml+xml (CE-HTML ones
+ * as application/ce-html+xml), which WebKit does not show and drops: XML
+ * types are shown as XML documents (their XHTML elements are HTML ones) */
+static gboolean on_decide_policy(WebKitWebView *v, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type, gpointer d)
+{
+	(void)v; (void)d;
+	if (type != WEBKIT_POLICY_DECISION_TYPE_RESPONSE)
+		return FALSE;
+	WebKitResponsePolicyDecision *rd = WEBKIT_RESPONSE_POLICY_DECISION(decision);
+	if (webkit_response_policy_decision_is_mime_type_supported(rd))
+		return FALSE;
+	const char *mime = webkit_uri_response_get_mime_type(webkit_response_policy_decision_get_response(rd));
+	if (!mime || !g_str_has_suffix(mime, "+xml"))
+		return FALSE;
+	webkit_policy_decision_use(decision);
+	return TRUE;
+}
+
+/* windows the page opens are loaded in its place: one view only */
+static WebKitWebView *on_create(WebKitWebView *v, WebKitNavigationAction *a, gpointer d)
+{
+	(void)d;
+	WebKitURIRequest *req = webkit_navigation_action_get_request(a);
+	if (req)
+		webkit_web_view_load_uri(v, webkit_uri_request_get_uri(req));
+	return NULL;
+}
+
+/* ---- the page's console ------------------------------------------------ */
+
+static void on_console(WebKitUserContentManager *m, JSCValue *v, gpointer d)
+{
+	(void)m; (void)d;
+	char *t = jsc_value_to_string(v);
+	fprintf(stderr, "js %s\n", t);
+	g_free(t);
+}
+
+static const char kConsoleJs[] =
+	"(function(){if(!window.webkit||!webkit.messageHandlers.console)return;"
+	"for(const l of ['info','log','warn','error']){const o=console[l];"
+	"console[l]=function(...a){try{webkit.messageHandlers.console.postMessage(l+': '+a.map(String).join(' '))}catch(e){}"
+	"return o.apply(console,a)}}"
+	"window.addEventListener('error',function(e){try{webkit.messageHandlers.console.postMessage("
+	"'error: '+e.message+' ('+e.filename+':'+e.lineno+')')}catch(x){}})})()";
+
+/* ---- scripts --------------------------------------------------------------- */
+
+static void add_script(WebKitUserContentManager *ucm, const char *source, WebKitUserContentInjectedFrames frames)
+{
+	WebKitUserScript *us = webkit_user_script_new(source, frames, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+	webkit_user_content_manager_add_script(ucm, us);
+	webkit_user_script_unref(us);
+}
+
+static void add_script_file(WebKitUserContentManager *ucm, const char *dir, const char *name, WebKitUserContentInjectedFrames frames)
+{
+	char *path = g_build_filename(dir, name, NULL);
+	char *source = NULL;
+	GError *err = NULL;
+	if (g_file_get_contents(path, &source, NULL, &err)) {
+		add_script(ucm, source, frames);
+		g_free(source);
+	} else {
+		fprintf(stderr, "script %s: %s\n", path, err->message);
+		g_error_free(err);
+	}
+	g_free(path);
+}
+
+static WebKitUserContentManager *content(const HbbtvOptions *o, struct state *s)
+{
+	const char *dir = o->data_dir ? o->data_dir : DATADIR;
+	WebKitUserContentManager *ucm = webkit_user_content_manager_new();
+	webkit_user_content_manager_register_script_message_handler(ucm, "console", NULL);
+	g_signal_connect(ucm, "script-message-received::console", G_CALLBACK(on_console), NULL);
+	webkit_user_content_manager_register_script_message_handler_with_reply(ucm, "hbbtvPlayer", NULL);
+	g_signal_connect_data(ucm, "script-message-with-reply-received::hbbtvPlayer", G_CALLBACK(on_player_message),
+			      g_atomic_rc_box_acquire(s), (GClosureNotify)(void (*)(void))state_unref, 0);
+	if (o->filter)
+		webkit_user_content_manager_add_filter(ucm, o->filter);
+	add_script(ucm, kConsoleJs, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
+	/* what the polyfill reads: the channel, the language, its log */
+	GString *setup = g_string_new(NULL);
+	g_string_append_printf(setup,
+			       "window.HBBTV_POLYFILL_NS=window.HBBTV_POLYFILL_NS||{};"
+			       "window.HBBTV_POLYFILL_NS.preferredLanguage='%s';"
+			       "window.HBBTV_POLYFILL_DEBUG=%s;",
+			       o->lang ? o->lang : "DEU", o->debug ? "true" : "false");
+	if (o->onid >= 0 && o->tsid >= 0 && o->sid >= 0)
+		g_string_append_printf(setup,
+				       "window.HBBTV_POLYFILL_NS.currentChannel={'TYPE_TV':12,'channelType':12,"
+				       "'onid':%d,'tsid':%d,'sid':%d,'name':'','ccid':'ccid:dvb.0','dsd':''};",
+				       o->onid, o->tsid, o->sid);
+	add_script(ucm, setup->str, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
+	g_string_free(setup, TRUE);
+	/* XHTML elements in the XML documents of the applications, before
+	   anything creates elements */
+	add_script_file(ucm, dir, "hbbtv_xhtml.js", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
+	/* before the polyfill, which builds its OIPF players on <video> */
+	add_script_file(ucm, dir, "hbbtv_nativevideo.js", WEBKIT_USER_CONTENT_INJECT_TOP_FRAME);
+	add_script_file(ucm, dir, "xmlhttprequest_quirks.js", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
+	add_script_file(ucm, dir, "hbbtv_polyfill.js", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
+	return ucm;
+}
+
+/* ---- the view ---------------------------------------------------------------- */
+
+WebKitWebView *hbbtv_view_new(WebKitWebViewBackend *backend, WebKitWebView *related, WebKitNetworkSession *session,
+			      const HbbtvOptions *o)
+{
+	struct state *s = g_atomic_rc_box_new0(struct state);
+	s->api_port = o->api_port;
+	s->api_path = g_strdup(o->api_path ? o->api_path : "");
+	s->api_token = g_strdup(o->api_token);
+	s->pause_next = TRUE;
+
+	WebKitSettings *settings = webkit_settings_new_with_settings(
+		"enable-write-console-messages-to-stdout", FALSE,
+		"enable-developer-extras", FALSE,
+		"enable-spatial-navigation", TRUE,
+		"media-playback-requires-user-gesture", FALSE,
+		"disable-web-security", TRUE,
+		"javascript-can-open-windows-automatically", TRUE,
+		"enable-page-cache", FALSE,
+		NULL);
+	char *ua = g_strdup_printf("%s HbbTV/1.4.1 (+DRM;;;;;) SmartTV2015", webkit_settings_get_user_agent(settings));
+	webkit_settings_set_user_agent(settings, ua);
+	g_free(ua);
+
+	WebKitUserContentManager *ucm = content(o, s);
+	WebKitWebView *v;
+	if (related)
+		/* its network session too: another one (WebKit takes the default
+		   without) is another data store, and that means another web process */
+		v = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "backend", backend, "related-view", related,
+						 "network-session", webkit_web_view_get_network_session(related), "settings", settings,
+						 "user-content-manager", ucm, NULL));
+	else {
+		WebKitNetworkSession *own = session ? NULL : webkit_network_session_new_ephemeral();
+		v = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "backend", backend, "network-session", session ? session : own,
+						 "settings", settings, "user-content-manager", ucm, NULL));
+		if (own)
+			g_object_unref(own);
+	}
+	g_object_unref(settings);
+	g_object_unref(ucm);
+	g_object_set_data_full(G_OBJECT(v), "wpe-hbbtv", s, state_unref);
+
+	WebKitColor transparent = {0, 0, 0, 0};
+	webkit_web_view_set_background_color(v, &transparent);
+	/* the applications are laid out for 1280x720: a larger page is zoomed,
+	   the viewport with it, so that the page still measures 1280 wide */
+	if (o->view_width > 1280) {
+		webkit_web_view_set_zoom_level(v, o->view_width / 1280.0);
+		fprintf(stderr, "page width %u, zoom %.2f\n", o->view_width, o->view_width / 1280.0);
+	}
+	g_signal_connect(v, "notify::title", G_CALLBACK(on_title), NULL);
+	g_signal_connect(v, "load-changed", G_CALLBACK(on_load_changed), NULL);
+	g_signal_connect(v, "load-failed", G_CALLBACK(on_load_failed), NULL);
+	g_signal_connect(v, "web-process-terminated", G_CALLBACK(on_process_gone), NULL);
+	g_signal_connect(v, "create", G_CALLBACK(on_create), NULL);
+	g_signal_connect(v, "decide-policy", G_CALLBACK(on_decide_policy), NULL);
+	return v;
+}
+
+/* ---- the filter -------------------------------------------------------------- */
+
+/* WebKit's content blocker rules (no alternatives in url-filter: one rule
+ * each; URLs come normalized, with a "/" after the host); every kind of
+ * load, the page itself included. Names only: a public name that resolves
+ * to a local address is not caught. */
+static const char kLocalRules[] =
+	"["
+	"{\"trigger\":{\"url-filter\":\"^file:\"},\"action\":{\"type\":\"block\"}},"
+	"{\"trigger\":{\"url-filter\":\"^[a-z]+://([^/@]*@)?localhost[:/]\"},\"action\":{\"type\":\"block\"}},"
+	"{\"trigger\":{\"url-filter\":\"^[a-z]+://([^/@]*@)?127\\\\.\"},\"action\":{\"type\":\"block\"}},"
+	"{\"trigger\":{\"url-filter\":\"^[a-z]+://([^/@]*@)?0\\\\.\"},\"action\":{\"type\":\"block\"}},"
+	"{\"trigger\":{\"url-filter\":\"^[a-z]+://([^/@]*@)?\\\\[\"},\"action\":{\"type\":\"block\"}},"
+	"{\"trigger\":{\"url-filter\":\"^[a-z]+://([^/@]*@)?10\\\\.\"},\"action\":{\"type\":\"block\"}},"
+	"{\"trigger\":{\"url-filter\":\"^[a-z]+://([^/@]*@)?192\\\\.168\\\\.\"},\"action\":{\"type\":\"block\"}},"
+	"{\"trigger\":{\"url-filter\":\"^[a-z]+://([^/@]*@)?169\\\\.254\\\\.\"},\"action\":{\"type\":\"block\"}},"
+	"{\"trigger\":{\"url-filter\":\"^[a-z]+://([^/@]*@)?172\\\\.1[6-9]\\\\.\"},\"action\":{\"type\":\"block\"}},"
+	"{\"trigger\":{\"url-filter\":\"^[a-z]+://([^/@]*@)?172\\\\.2[0-9]\\\\.\"},\"action\":{\"type\":\"block\"}},"
+	"{\"trigger\":{\"url-filter\":\"^[a-z]+://([^/@]*@)?172\\\\.3[01]\\\\.\"},\"action\":{\"type\":\"block\"}}"
+	"]";
+
+struct filter_wait {
+	void (*done)(WebKitUserContentFilter *, void *);
+	void *user;
+};
+
+static void filter_saved(GObject *o, GAsyncResult *res, gpointer d)
+{
+	struct filter_wait *w = d;
+	GError *err = NULL;
+	WebKitUserContentFilter *f = webkit_user_content_filter_store_save_finish(WEBKIT_USER_CONTENT_FILTER_STORE(o), res, &err);
+	if (!f) {
+		fprintf(stderr, "content filter: %s\n", err ? err->message : "?");
+		g_clear_error(&err);
+	}
+	w->done(f, w->user);
+	g_free(w);
+	g_object_unref(o);
+}
+
+void hbbtv_filter_new(const char *store_dir, void (*done)(WebKitUserContentFilter *, void *), void *user)
+{
+	struct filter_wait *w = g_new0(struct filter_wait, 1);
+	w->done = done;
+	w->user = user;
+	WebKitUserContentFilterStore *store = webkit_user_content_filter_store_new(store_dir);
+	GBytes *rules = g_bytes_new_static(kLocalRules, sizeof(kLocalRules) - 1);
+	webkit_user_content_filter_store_save(store, "wpe-hbbtv-local", rules, NULL, filter_saved, w);
+	g_bytes_unref(rules);
+}

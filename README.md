@@ -13,8 +13,9 @@ e.g. hd60, hd61) boxes.
 
 | Path | What |
 |------|------|
-| `backend/` | `libWPEBackend-stb.so`, a libwpe backend: WebKit renders with EGL straight into a native window of the box's GL driver. `PLATFORM=nxpl`: an NXPL window on the Broadcom graphics plane, scaled to the display. `PLATFORM=mali`: an fbdev window on `/dev/fb0` (Mali-450, GLES 2.0), as large as the framebuffer. |
-| `src/` | `wpe-browser`: the web view, the remote control, the player bridge, screenshots. |
+| `backend/` | `libWPEBackend-stb.so`, a libwpe backend: WebKit renders with EGL straight into a native window of the box's GL driver. `PLATFORM=nxpl`: an NXPL window on the Broadcom graphics plane, scaled to the display; each window takes the first free nxpl client ID, so several views or browsers can be on the display at once, a later one above. `PLATFORM=mali`: an fbdev window on `/dev/fb0` (Mali-450, GLES 2.0), as large as the framebuffer (one view at a time). |
+| `src/hbbtv.c` | `libwpe-hbbtv.a` (`<wpe-hbbtv/hbbtv.h>`): what makes a web view an HbbTV one - the scripts, the XHTML type, the keys, the player bridge, the content filter - for other WPE browsers too (an HbbTV view next to their own). |
+| `src/` (the rest) | `wpe-browser`: options, the remote control, screenshots. |
 | `js/hbbtv_polyfill.js` | The HbbTV/OIPF API (application manager, keysets, video/broadcast and A/V control objects), from [openhbbtvbrowser](https://github.com/oe-alliance/openhbbtvbrowser) (MIT, `js/LICENSE.openhbbtvbrowser`); changed: no dash.js player when the receiver plays the video. |
 | `js/xmlhttprequest_quirks.js` | URL fixes of some applications, from openhbbtvbrowser. |
 | `js/hbbtv_xhtml.js` | Applications come as `application/vnd.hbbtv.xhtml+xml`; the browser shows that type as XML, and this script makes `createElement()` create XHTML elements there. |
@@ -30,10 +31,12 @@ and `<audio>` elements the media element interface and hands their sources
 (MP4, HLS, DASH over http/https) to the receiver's player:
 
 - the page posts requests to the message handler `hbbtvPlayer`; the browser
-  sends them to `http://127.0.0.1/api/v1/hbbtv` (neutrino: `GET` for the state,
-  `POST /play {url, start}`, `/pause`, `/resume`, `/stop`, `/seek {position}`,
-  `/window {x, y, width, height, page_width, page_height}`), with the access
-  token from the environment (`HBBTV_TOKEN`), which the page never sees;
+  sends them to `http://127.0.0.1/api/v1/hbbtv` (neutrino: `GET` for the state
+  `{state, position, duration}`, `POST /play {url, start}`, `/pause`,
+  `/resume`, `/stop`, `/seek {position}`, `/window {x, y, width, height,
+  page_width, page_height}`; times in ms), with the access token from the
+  environment (`HBBTV_TOKEN`), which the page never sees. With libwpe-hbbtv
+  the port, the path and the token are the caller's (`HbbtvOptions`);
 - the script polls the state twice a second and emulates the element's state
   and events (`play`, `playing`, `timeupdate`, `ended`, ...);
 - the picture appears on the video plane below the page: the element and what
@@ -48,6 +51,15 @@ key codes (`VK_RED` ... `VK_BACK`); OK also clicks the focused element. BACK
 goes to the application first, then to the history; with neither left, a hint
 shows how to quit. MENU and POWER quit. Volume and mute are handed to neutrino
 (its event socket `/tmp/neutrino.sock`), which handles them as always.
+
+## The local network
+
+The applications come from the internet. A content filter keeps them away from
+the box itself and the home network: loads of `file:`, `localhost`, loopback,
+private and link-local addresses fail (the receiver's APIs are on the box; the
+player bridge does not go through the page). Names that resolve to such an
+address are not caught. `--allow-local` turns the filter off (applications
+served on the local network).
 
 ## Screenshots
 
@@ -64,7 +76,7 @@ page and logs the result (JSON), for debugging.
 ```
 wpe-browser [--onid N --tsid N --sid N] [--lang DEU] [--size 1280x720]
             [--data /usr/share/wpe-browser] [--command-fifo PATH]
-            [--screen-file PATH] [--enable-script-debugging] URL
+            [--screen-file PATH] [--enable-script-debugging] [--allow-local] URL
 ```
 
 The page is 1280x720, the size HbbTV applications are made for; the nxpl
@@ -100,8 +112,10 @@ one of the `wpewebkit` package of the
 
 Tested on an hd51 (Broadcom, nxpl) with neutrino: ZDF mediathek and the KiKA
 player (ARD mediathek) - pages, navigation, videos on the receiver's player
-(play, pause, back, end), quitting. The Mali backend builds but has not run on
-a box yet; neither has a Vu+.
+(play, pause, back, end), quitting. libwpe-hbbtv as a second view of another
+WPE browser on the same box (its own web process and window): ZDF start
+application and mediathek with video, the content filter. The Mali backend
+builds but has not run on a box yet; neither has a Vu+.
 
 ## License
 

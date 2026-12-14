@@ -62,9 +62,20 @@ void *platform_window_create(uint32_t width, uint32_t height)
 	info.height = height;
 	/* scaled to the display, whatever the video mode */
 	info.stretch = true;
-	info.clientID = 0;
-	info.zOrder = 0;
-	return NXPL_CreateNativeWindowEXT(&info);
+	/* every window on the display needs a client ID of its own, in this
+	   process or another (a second view, a second browser): with one in use
+	   nxpl gives no surface ("Failed to acquire compositing client surface
+	   for client id N") and a window of NULL. The IDs are a small table
+	   (large ones get nothing at all): the first free one, which also puts
+	   a later window above the earlier ones. */
+	for (uint32_t id = 0; id < 16; id++) {
+		info.clientID = info.zOrder = id;
+		void *window = NXPL_CreateNativeWindowEXT(&info);
+		if (window)
+			return window;
+	}
+	fprintf(stderr, "wpebackend-stb: no free nxpl client ID\n");
+	return NULL;
 }
 
 void platform_window_destroy(void *window)

@@ -1,0 +1,72 @@
+/* wpe-hbbtv: an HbbTV application in a WPE WebKit web view.
+ *
+ * What wpe-browser makes of a web view, for other WPE browsers too (as a
+ * second view next to their own, for example): the HbbTV/OIPF API of the
+ * polyfill, the applications' XHTML, the remote's keys as HbbTV key events,
+ * and the page's videos on the receiver's player, through its HTTP API on
+ * the box (see js/hbbtv_nativevideo.js and README.md). Everything runs in
+ * the main loop of the UI process.
+ *
+ *   static library libwpe-hbbtv.a, header <wpe-hbbtv/hbbtv.h>; the scripts
+ *   in the data directory (default /usr/share/wpe-browser)
+ */
+#ifndef WPE_HBBTV_H
+#define WPE_HBBTV_H
+
+#include <wpe/webkit.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+	/* the scripts (js/); NULL: the default */
+	const char *data_dir;
+	/* preferred language, ISO 639-2 ("DEU"); NULL: DEU */
+	const char *lang;
+	/* the application's service; negative: none */
+	int onid, tsid, sid;
+	/* the polyfill's and the video script's log */
+	gboolean debug;
+	/* the width of the view's surface: wider than 1280 (Mali takes the
+	   framebuffer's size), the page is zoomed to measure 1280 */
+	unsigned view_width;
+	/* the receiver's player: HTTP on 127.0.0.1:api_port, the routes below
+	   api_path (GET for the state; POST play, pause, resume, stop, seek,
+	   window), with "Authorization: Bearer api_token" when there is one */
+	unsigned api_port;
+	const char *api_path;
+	const char *api_token;
+	/* added to the view's content filters (hbbtv_filter_new) */
+	WebKitUserContentFilter *filter;
+} HbbtvOptions;
+
+/* A web view for HbbTV applications on backend. related: a view whose web
+ * process and network session it shares, else NULL and session (NULL:
+ * an ephemeral one). Transparent, the video plane below it. Its signal
+ * "close" (window.close() of the page) is the caller's. */
+WebKitWebView *hbbtv_view_new(WebKitWebViewBackend *backend, WebKitWebView *related, WebKitNetworkSession *session,
+			      const HbbtvOptions *options);
+
+/* A key of linux/input.h to the page (value 1 pressed, 2 repeated, 0
+ * released) as keydown/keyup with its HbbTV key code; OK also clicks.
+ * BACK goes to the application first, then the history, then shows how to
+ * quit. FALSE: not an HbbTV key (MENU, POWER, volume, ...): the caller's. */
+gboolean hbbtv_view_key(WebKitWebView *view, unsigned short code, int value);
+
+/* Ends what the view's page plays on the receiver's player (the page goes
+ * away, the browser quits); synchronous. Nothing playing: nothing to do. */
+void hbbtv_view_stop_player(WebKitWebView *view);
+
+/* A content filter that keeps the pages away from the box itself and the
+ * local network (loopback, private addresses, file:): the applications come
+ * from the internet, the box's own APIs and the home network are none of
+ * theirs. Compiled into store_dir; done(filter or NULL, user) in the main
+ * loop. */
+void hbbtv_filter_new(const char *store_dir, void (*done)(WebKitUserContentFilter *filter, void *user), void *user);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -1,0 +1,110 @@
+# wpe-browser
+
+An HbbTV browser for Linux set-top boxes, on [WPE WebKit](https://wpewebkit.org/)
+(2.54, libwpe API). It shows the broadcaster's HbbTV application of the current
+channel on a transparent page above the TV picture and plays the application's
+videos on the receiver's own decoders.
+
+Made for receivers running [neutrino](https://github.com/neutrino-images); the
+backend covers the Broadcom (Nexus, e.g. hd51, Vu+ 4K) and HiSilicon (Mali-450,
+e.g. hd60, hd61) boxes.
+
+## Parts
+
+| Path | What |
+|------|------|
+| `backend/` | `libWPEBackend-stb.so`, a libwpe backend: WebKit renders with EGL straight into a native window of the box's GL driver. `PLATFORM=nxpl`: an NXPL window on the Broadcom graphics plane, scaled to the display. `PLATFORM=mali`: an fbdev window on `/dev/fb0` (Mali-450, GLES 2.0), as large as the framebuffer. |
+| `src/` | `wpe-browser`: the web view, the remote control, the player bridge, screenshots. |
+| `js/hbbtv_polyfill.js` | The HbbTV/OIPF API (application manager, keysets, video/broadcast and A/V control objects), from [openhbbtvbrowser](https://github.com/oe-alliance/openhbbtvbrowser) (MIT, `js/LICENSE.openhbbtvbrowser`); changed: no dash.js player when the receiver plays the video. |
+| `js/xmlhttprequest_quirks.js` | URL fixes of some applications, from openhbbtvbrowser. |
+| `js/hbbtv_xhtml.js` | Applications come as `application/vnd.hbbtv.xhtml+xml`; the browser shows that type as XML, and this script makes `createElement()` create XHTML elements there. |
+| `js/hbbtv_nativevideo.js` | `<video>`/`<audio>` on the receiver's player, see below. |
+| `neutrino/` | `hbbtv.lua`: the neutrino plugin that starts the browser with the application of the channel's AIT. |
+
+## Video
+
+WebKit is built without a media backend (no GStreamer: the boxes' decoders are
+not reachable through it, and software decoding is far too slow). There is no
+`HTMLMediaElement` of WebKit's own then. `hbbtv_nativevideo.js` gives `<video>`
+and `<audio>` elements the media element interface and hands their sources
+(MP4, HLS, DASH over http/https) to the receiver's player:
+
+- the page posts requests to the message handler `hbbtvPlayer`; the browser
+  sends them to `http://127.0.0.1/api/v1/hbbtv` (neutrino: `GET` for the state,
+  `POST /play {url, start}`, `/pause`, `/resume`, `/stop`, `/seek {position}`,
+  `/window {x, y, width, height, page_width, page_height}`), with the access
+  token from the environment (`HBBTV_TOKEN`), which the page never sees;
+- the script polls the state twice a second and emulates the element's state
+  and events (`play`, `playing`, `timeupdate`, `ended`, ...);
+- the picture appears on the video plane below the page: the element and what
+  lies behind it are made see-through, the picture follows the element's place
+  on the page.
+
+## Keys
+
+All input devices are grabbed while the browser runs. The keys reach the page
+as `keydown` (pressed, repeated) and `keyup` (released) events with the HbbTV
+key codes (`VK_RED` ... `VK_BACK`); OK also clicks the focused element. BACK
+goes to the application first, then to the history; with neither left, a hint
+shows how to quit. MENU and POWER quit. Volume and mute are handed to neutrino
+(its event socket `/tmp/neutrino.sock`), which handles them as always.
+
+## Screenshots
+
+The page lies on a plane the receiver's own screenshot does not see. Writing
+`screenshot` into the FIFO (`--command-fifo`, default `/tmp/wpe-browser.cmd`)
+makes the browser write the page with its transparency to `--screen-file`
+(default `/tmp/wpe-browser.screen`): `"HBBS"`, width, height (32 bit little
+endian each), then BGRA rows, not premultiplied. The neutrino plugin uses the
+paths neutrino's screenshot reads. `js CODE` in the FIFO runs CODE in the
+page and logs the result (JSON), for debugging.
+
+## Usage
+
+```
+wpe-browser [--onid N --tsid N --sid N] [--lang DEU] [--size 1280x720]
+            [--data /usr/share/wpe-browser] [--command-fifo PATH]
+            [--screen-file PATH] [--enable-script-debugging] URL
+```
+
+The page is 1280x720, the size HbbTV applications are made for; the nxpl
+backend scales it to the display. On Mali the window has the framebuffer's
+size; a larger one zooms the page (viewport included), so that it still
+measures 1280 wide. `WEBKIT_SKIA_ENABLE_CPU_RENDERING=1` switches WebKit to CPU
+rendering, should a GL driver not cope.
+
+## Building
+
+Needs WPE WebKit 2.54 with the legacy API (`-DENABLE_WPE_LEGACY_API=ON`), libwpe,
+GLib and the box's EGL/GLES (Broadcom: `libnxpl`, `libnexus`, `libv3ddriver`;
+HiSilicon: `libMali` and `EGL/fbdev_window.h`).
+
+```
+make CC=... CFLAGS=... LDFLAGS=... PKG_CONFIG=... PLATFORM=nxpl
+make install DESTDIR=... PREFIX=/usr
+make install-wpe-browser-plugin DESTDIR=...
+```
+
+`install-wpe-browser-plugin` puts the plugin into neutrino's plugin directory
+(`NEUTRINO_PLUGINDIR`, default `/usr/share/tuxbox/neutrino/plugins`, whatever
+the `PREFIX`), pointed at `$(PREFIX)/bin/wpe-browser`. It is `hbbtv.lua`, as
+openhbbtvbrowser's plugin, and replaces that.
+
+`BACKEND=installed` builds the browser only, against a `libWPEBackend-stb`
+installed on its own. A WebKit configuration that fits (no GStreamer, XSLT, WPE
+platform; ICU, libsoup 3 with glib-networking/OpenSSL for https, WOFF2) is the
+one of the `wpewebkit` package of the
+[neutrino-images build system](https://github.com/TangoCash/tc-buildsystem).
+
+## Status
+
+Tested on an hd51 (Broadcom, nxpl) with neutrino: ZDF mediathek and the KiKA
+player (ARD mediathek) - pages, navigation, videos on the receiver's player
+(play, pause, back, end), quitting. The Mali backend builds but has not run on
+a box yet; neither has a Vu+.
+
+## License
+
+MIT, see `LICENSE`. `js/hbbtv_polyfill.js` and `js/xmlhttprequest_quirks.js`:
+MIT, openhbbtvbrowser (`js/LICENSE.openhbbtvbrowser`). `neutrino/hbbtv.lua`:
+WTFPLv2.

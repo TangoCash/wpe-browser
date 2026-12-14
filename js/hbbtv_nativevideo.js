@@ -1,0 +1,714 @@
+/*
+ * <video> playback on the hardware decoders of the receiver.
+ *
+ * WPE WebKit is built without a media backend (no GStreamer): there is no
+ * HTMLMediaElement of its own, <video> is an unknown element. This script
+ * gives video and audio elements the HTMLMediaElement interface and plays
+ * their sources (mp4, HLS, DASH; http and https) on the receiver's player:
+ * the API /api/v1/hbbtv of the receiver, reached through the browser
+ * (message handler "hbbtvPlayer"; it adds the access token, the page never
+ * sees it). The picture appears on the video plane below the transparent
+ * page; the element and what lies behind it are made see-through.
+ *
+ * Should WebKit have a media backend after all, its elements keep working
+ * for what is not a plain http(s) URL (blob: sources of MediaSource players).
+ */
+(function () {
+    if (window.__hbbtvNativeVideo)
+        return;
+    window.__hbbtvNativeVideo = true;
+    window.HBBTV_NATIVE_VIDEO = true;
+
+    function log(msg) {
+        window.HBBTV_POLYFILL_DEBUG && console.log('hbbtv-native: ' + msg);
+    }
+
+    /* ---- the receiver's player ------------------------------------- */
+
+    var handler = window.webkit && webkit.messageHandlers && webkit.messageHandlers.hbbtvPlayer;
+
+    // resolves with the body of a 2xx answer, rejects otherwise
+    function api(method, path, body) {
+        if (!handler)
+            return Promise.reject(new Error('no player'));
+        return handler.postMessage({ method: method, path: path, body: body ? JSON.stringify(body) : '' });
+    }
+
+    var player = {
+        active: false,
+        state: '',
+        lastPosition: -1,
+        timer: 0,
+        generation: 0
+    };
+
+    function playerPlay(url, startMs) {
+        playerStop();
+        var generation = ++player.generation;
+        log('play ' + url + ' at ' + startMs);
+        api('POST', '/play', { url: url, start: startMs }).then(function () {
+            if (generation !== player.generation)
+                return;
+            player.active = true;
+            player.state = 'starting';
+            player.lastPosition = -1;
+            player.timer = setInterval(poll, 500);
+        }, function (e) {
+            if (generation === player.generation)
+                onState('error', 'player not available: ' + e.message);
+        });
+    }
+
+    function poll() {
+        var generation = player.generation;
+        api('GET', '').then(function (text) {
+            if (!player.active || generation !== player.generation)
+                return;
+            var status;
+            try { status = JSON.parse(text); } catch (e) { return; }
+            if (!status || typeof status.state !== 'string')
+                return;
+            var state = status.state;
+            var position = status.position | 0;
+            var duration = status.duration | 0;
+            if (state === 'ended' || state === 'error' || state === 'idle') {
+                finish(state === 'idle' ? 'ended' : state, status.error || '');
+                return;
+            }
+            if (state !== player.state) {
+                player.state = state;
+                if (state === 'playing' || state === 'paused')
+                    onState(state, '');
+            }
+            if (state !== 'starting' && position !== player.lastPosition) {
+                player.lastPosition = position;
+                onPosition(position, duration);
+            }
+        }, function () {});
+    }
+
+    function finish(state, info) {
+        clearInterval(player.timer);
+        player.timer = 0;
+        player.active = false;
+        player.state = '';
+        player.generation++;
+        // also after the end: the receiver gets live TV back with the stop
+        api('POST', '/stop').catch(function () {});
+        log(state + ' ' + (info || ''));
+        onState(state, info || '');
+    }
+
+    function playerStop() {
+        if (player.active)
+            finish('stopped', '');
+        else
+            player.generation++;
+    }
+
+    function playerCall(path, body) {
+        if (player.active)
+            api('POST', path, body).catch(function () {});
+    }
+
+    /* ---- the media element interface ------------------------------- */
+
+    var nativeMedia = typeof HTMLMediaElement === 'function';
+    var M, V;
+    if (nativeMedia) {
+        M = HTMLMediaElement.prototype;
+        V = HTMLVideoElement.prototype;
+    } else {
+        // the interface objects pages look for (instanceof, constants)
+        var illegal = function () { throw new TypeError('Illegal constructor'); };
+        var MediaElement = function HTMLMediaElement() { illegal(); };
+        MediaElement.prototype = Object.create(HTMLElement.prototype, { constructor: { value: MediaElement, writable: true, configurable: true } });
+        var VideoElement = function HTMLVideoElement() { illegal(); };
+        VideoElement.prototype = Object.create(MediaElement.prototype, { constructor: { value: VideoElement, writable: true, configurable: true } });
+        var AudioElement = function HTMLAudioElement() { illegal(); };
+        AudioElement.prototype = Object.create(MediaElement.prototype, { constructor: { value: AudioElement, writable: true, configurable: true } });
+        var constants = {
+            NETWORK_EMPTY: 0, NETWORK_IDLE: 1, NETWORK_LOADING: 2, NETWORK_NO_SOURCE: 3,
+            HAVE_NOTHING: 0, HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, HAVE_ENOUGH_DATA: 4
+        };
+        Object.keys(constants).forEach(function (k) {
+            MediaElement[k] = constants[k];
+            Object.defineProperty(MediaElement.prototype, k, { value: constants[k] });
+        });
+        window.HTMLMediaElement = MediaElement;
+        window.HTMLVideoElement = VideoElement;
+        window.HTMLAudioElement = AudioElement;
+        if (typeof window.MediaError !== 'function') {
+            window.MediaError = function MediaError() { illegal(); };
+            ['MEDIA_ERR_ABORTED', 'MEDIA_ERR_NETWORK', 'MEDIA_ERR_DECODE', 'MEDIA_ERR_SRC_NOT_SUPPORTED'].forEach(function (k, i) {
+                window.MediaError[k] = i + 1;
+            });
+        }
+        M = MediaElement.prototype;
+        V = M; // video and audio share one implementation
+
+        // what HTMLMediaElement has besides the playback: attributes reflected
+        function reflectBool(name) {
+            Object.defineProperty(M, name, {
+                configurable: true,
+                get: function () { return this.hasAttribute(name); },
+                set: function (v) { if (v) this.setAttribute(name, ''); else this.removeAttribute(name); }
+            });
+        }
+        ['autoplay', 'loop', 'controls', 'playsInline'].forEach(function (n) { reflectBool(n === 'playsInline' ? 'playsinline' : n); });
+        function reflectString(name, attr) {
+            Object.defineProperty(M, name, {
+                configurable: true,
+                get: function () { return this.getAttribute(attr || name) || ''; },
+                set: function (v) { this.setAttribute(attr || name, String(v)); }
+            });
+        }
+        reflectString('poster');
+        reflectString('preload');
+        reflectString('crossOrigin', 'crossorigin');
+        Object.defineProperty(M, 'width', { configurable: true, get: function () { return parseInt(this.getAttribute('width'), 10) || 0; }, set: function (v) { this.setAttribute('width', String(v)); } });
+        Object.defineProperty(M, 'height', { configurable: true, get: function () { return parseInt(this.getAttribute('height'), 10) || 0; }, set: function (v) { this.setAttribute('height', String(v)); } });
+        Object.defineProperty(M, 'defaultMuted', { configurable: true, get: function () { return this.hasAttribute('muted'); }, set: function (v) { if (v) this.setAttribute('muted', ''); else this.removeAttribute('muted'); } });
+
+        function trackList() {
+            var list = document.createDocumentFragment(); // an EventTarget
+            list.length = 0;
+            list.getTrackById = function () { return null; };
+            return list;
+        }
+        ['textTracks', 'audioTracks', 'videoTracks'].forEach(function (name) {
+            Object.defineProperty(M, name, {
+                configurable: true,
+                get: function () { return this['__' + name] || (this['__' + name] = trackList()); }
+            });
+        });
+        M.addTextTrack = function (kind, label, language) {
+            return { kind: kind, label: label || '', language: language || '', mode: 'hidden', cues: [], activeCues: [],
+                     addCue: function () {}, removeCue: function () {}, addEventListener: function () {}, removeEventListener: function () {} };
+        };
+        Object.defineProperty(M, 'mediaKeys', { configurable: true, get: function () { return null; } });
+        M.setMediaKeys = function () { return Promise.reject(new DOMException('No key systems', 'NotSupportedError')); };
+        M.fastSeek = function (t) { this.currentTime = t; };
+        M.getStartDate = function () { return new Date(NaN); };
+
+        // on<event> handlers of the media events, unless HTMLElement has them
+        ['abort', 'canplay', 'canplaythrough', 'durationchange', 'emptied', 'ended', 'error', 'loadeddata',
+         'loadedmetadata', 'loadstart', 'pause', 'play', 'playing', 'progress', 'ratechange', 'seeked', 'seeking',
+         'stalled', 'suspend', 'timeupdate', 'volumechange', 'waiting'].forEach(function (type) {
+            var prop = 'on' + type;
+            if (prop in HTMLElement.prototype)
+                return;
+            Object.defineProperty(M, prop, {
+                configurable: true,
+                get: function () { return this['__' + prop] || null; },
+                set: function (fn) {
+                    if (this['__' + prop])
+                        this.removeEventListener(type, this['__' + prop]);
+                    this['__' + prop] = typeof fn === 'function' ? fn : null;
+                    if (this['__' + prop])
+                        this.addEventListener(type, this['__' + prop]);
+                }
+            });
+        });
+    }
+
+    var orig = {};
+    if (nativeMedia) {
+        orig.play = M.play;
+        orig.pause = M.pause;
+        orig.load = M.load;
+        orig.canPlayType = M.canPlayType;
+        ['src', 'currentSrc', 'currentTime', 'duration', 'paused', 'ended', 'readyState', 'networkState', 'playbackRate',
+         'defaultPlaybackRate', 'error', 'videoWidth', 'videoHeight', 'buffered', 'seekable', 'played', 'seeking',
+         'volume', 'muted'].forEach(function (p) {
+            orig[p] = Object.getOwnPropertyDescriptor(M, p) || Object.getOwnPropertyDescriptor(V, p);
+        });
+    }
+
+    function state(el) {
+        if (!el.__native)
+            el.__native = { src: '', paused: true, ended: false, time: 0, duration: NaN, ready: 0, rate: 1, error: null,
+                            started: false, seeking: false, volume: 1, muted: null };
+        return el.__native;
+    }
+
+    function absolute(url) {
+        try { return new URL(url, document.baseURI).href; } catch (e) { return url; }
+    }
+
+    function nativeUrl(url) {
+        return !!url && /^https?:/i.test(url);
+    }
+
+    function sourceOf(el) {
+        var s = state(el).src || el.getAttribute('src');
+        if (!s) {
+            var source = el.querySelector('source');
+            if (source)
+                s = source.getAttribute('src');
+        }
+        return s ? absolute(s) : '';
+    }
+
+    // played by the receiver: everything without a media backend of WebKit's
+    function managed(el) {
+        return !nativeMedia || nativeUrl(sourceOf(el));
+    }
+
+    function fire(el, type) {
+        el.dispatchEvent(new Event(type));
+    }
+
+    function reset(el) {
+        var s = state(el);
+        s.paused = true; s.ended = false; s.time = 0; s.duration = NaN;
+        s.ready = 0; s.error = null; s.started = false; s.seeking = false;
+    }
+
+    var active = null;
+
+    // the picture lies below the whole page: while it plays, nothing may
+    // paint over its place from below - the element and everything holding
+    // it, and whatever lies behind it, which a browser drawing the video
+    // itself would cover anyway. What lies in front of it stays.
+    var punched = [];
+    var punchedDepth = 0;
+    var punchCount = 0;
+    var punchedFull = false;
+    function depth(el) {
+        var n = 0;
+        for (var node = el; node; node = node.parentElement)
+            n++;
+        return n;
+    }
+    function setStyle(node, prop, value) {
+        if (!node.style)
+            return;
+        node.__punch = node.__punch || {};
+        if (node.__punch[prop])
+            return;
+        node.__punch[prop] = true;
+        punched.push([node, prop, node.style.getPropertyValue(prop), node.style.getPropertyPriority(prop)]);
+        node.style.setProperty(prop, value, 'important');
+    }
+    function fullscreen(el) {
+        var r = el.getBoundingClientRect();
+        return r.width >= window.innerWidth * 0.9 && r.height >= window.innerHeight * 0.9;
+    }
+    function punch(el) {
+        punchedDepth = depth(el);
+        punchedFull = fullscreen(el);
+        for (var node = el; node; node = node.parentElement)
+            setStyle(node, 'background', 'transparent');
+        var r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0)
+            return;
+        // elementsFromPoint skips elements without pointer events
+        var pe = [el.style.getPropertyValue('pointer-events'), el.style.getPropertyPriority('pointer-events')];
+        el.style.setProperty('pointer-events', 'auto', 'important');
+        [0.1, 0.5, 0.9].forEach(function (fx) {
+            [0.1, 0.5, 0.9].forEach(function (fy) {
+                var stack = document.elementsFromPoint(r.left + r.width * fx, r.top + r.height * fy);
+                var i = stack.indexOf(el);
+                if (i < 0)
+                    return;
+                var front = stack.slice(0, i);
+                stack.slice(i + 1).forEach(function (e) {
+                    if (e.contains(el))
+                        return;
+                    // covered by a full screen video: hidden, unless it holds
+                    // something shown in front of the video (then only
+                    // see-through); next to a video in a window - its button,
+                    // the tiles around it - only see-through
+                    if (!punchedFull || front.some(function (f) { return e.contains(f); }))
+                        setStyle(e, 'background', 'transparent');
+                    else
+                        setStyle(e, 'visibility', 'hidden');
+                });
+            });
+        });
+        if (pe[0])
+            el.style.setProperty('pointer-events', pe[0], pe[1]);
+        else
+            el.style.removeProperty('pointer-events');
+    }
+    // the polyfill sets src before it puts the element into the page, and
+    // applications rebuild theirs: punch again when the element moved and
+    // every few seconds
+    function repunch(el) {
+        if (fullscreen(el) !== punchedFull) {
+            unpunch();
+            punch(el);
+        } else if (depth(el) !== punchedDepth || ++punchCount % 4 === 0) {
+            punch(el);
+        }
+    }
+    function unpunch() {
+        punchedDepth = 0;
+        punched.splice(0).forEach(function (p) {
+            if (p[2])
+                p[0].style.setProperty(p[1], p[2], p[3]);
+            else
+                p[0].style.removeProperty(p[1]);
+            delete p[0].__punch;
+        });
+    }
+
+    function stopElement(el) {
+        if (active === el) {
+            unpunch();
+            log('stop ' + new Error().stack.split('\n').slice(2, 5).join(' | '));
+            active = null;
+            playerStop();
+        }
+        state(el).started = false;
+    }
+
+    function startElement(el) {
+        var s = state(el);
+        var url = sourceOf(el);
+        if (!nativeUrl(url)) {
+            log('no playable source: ' + (url || '(none)'));
+            s.error = { code: 4, message: 'unsupported source', MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
+            fire(el, 'error');
+            return;
+        }
+        if (active && active !== el)
+            stopElement(active);
+        active = el;
+        unpunch();
+        punch(el);
+        s.paused = false;
+        s.ended = false;
+        s.started = true;
+        fire(el, 'play');
+        playerPlay(url, Math.round(s.time * 1000));
+        lastWindow = '';
+        updateWindow();
+    }
+
+    function setSource(el, value) {
+        var url = value ? absolute(String(value)) : '';
+        log('src = ' + url);
+        stopElement(el);
+        reset(el);
+        state(el).src = url;
+        fire(el, 'emptied');
+        if (url)
+            fire(el, 'loadstart');
+        if (url && el.autoplay)
+            startElement(el);
+    }
+
+    Object.defineProperty(V, 'src', {
+        configurable: true,
+        get: function () {
+            if (!managed(this))
+                return orig.src.get.call(this);
+            var attr = this.getAttribute('src');
+            return state(this).src || (attr ? absolute(attr) : '');
+        },
+        set: function (value) {
+            var url = value ? absolute(String(value)) : '';
+            if (!nativeMedia || nativeUrl(url)) {
+                setSource(this, value);
+            } else {
+                if (value)
+                    log('webkit src = ' + String(value).substring(0, 80));
+                if (state(this).src)
+                    stopElement(this);
+                state(this).src = '';
+                orig.src.set.call(this, value);
+            }
+        }
+    });
+    Object.defineProperty(V, 'currentSrc', {
+        configurable: true,
+        get: function () { return managed(this) ? sourceOf(this) : orig.currentSrc.get.call(this); }
+    });
+
+    V.play = function () {
+        if (!managed(this)) {
+            log('webkit play() ' + (this.currentSrc || this.getAttribute('src') || '(no src)'));
+            return orig.play.call(this);
+        }
+        log('play()');
+        var s = state(this);
+        if (active === this && s.started) {
+            if (s.paused) {
+                s.paused = false;
+                playerCall('/resume');
+                fire(this, 'play');
+            }
+        } else {
+            startElement(this);
+        }
+        return Promise.resolve();
+    };
+
+    V.pause = function () {
+        if (!managed(this))
+            return orig.pause.call(this);
+        log('pause()');
+        var s = state(this);
+        if (!s.paused) {
+            s.paused = true;
+            if (active === this)
+                playerCall('/pause');
+            fire(this, 'pause');
+        }
+    };
+
+    V.load = function () {
+        if (!managed(this))
+            return orig.load.call(this);
+        log('load()');
+        stopElement(this);
+        reset(this);
+        fire(this, 'emptied');
+        if (this.autoplay)
+            startElement(this);
+    };
+
+    // what the receiver's player takes
+    V.canPlayType = function (type) {
+        var t = String(type || '').toLowerCase().split(';')[0].trim();
+        if (/^(video|audio)\/(mp4|mpeg|mp2t|x-m4v|webm|ogg|aac|mp3)$/.test(t) ||
+            t === 'application/dash+xml' || t === 'application/vnd.apple.mpegurl' || t === 'application/x-mpegurl' ||
+            t === 'audio/mpegurl' || t === 'video/broadcast')
+            return 'maybe';
+        return nativeMedia && orig.canPlayType ? orig.canPlayType.call(this, type) : '';
+    };
+
+    Object.defineProperty(V, 'currentTime', {
+        configurable: true,
+        get: function () {
+            return managed(this) ? state(this).time : orig.currentTime.get.call(this);
+        },
+        set: function (value) {
+            if (!managed(this))
+                return orig.currentTime.set.call(this, value);
+            var s = state(this);
+            log('currentTime = ' + value);
+            s.time = Number(value) || 0;
+            if (active === this && s.started) {
+                s.seeking = true;
+                fire(this, 'seeking');
+                playerCall('/seek', { position: Math.round(s.time * 1000) });
+            }
+        }
+    });
+
+    function readOnly(name, value) {
+        Object.defineProperty(V, name, {
+            configurable: true,
+            get: function () {
+                return managed(this) ? value(state(this)) : orig[name].get.call(this);
+            }
+        });
+    }
+    readOnly('duration', function (s) { return s.duration; });
+    readOnly('paused', function (s) { return s.paused; });
+    readOnly('ended', function (s) { return s.ended; });
+    readOnly('seeking', function (s) { return s.seeking; });
+    readOnly('readyState', function (s) { return s.ready; });
+    readOnly('networkState', function (s) { return s.started ? 2 : 1; });
+    readOnly('error', function (s) { return s.error; });
+    // players look at these before they trust a stream; the decoder output is
+    // not known here, report an HD picture once playing
+    readOnly('videoWidth', function (s) { return s.ready ? 1280 : 0; });
+    readOnly('videoHeight', function (s) { return s.ready ? 720 : 0; });
+    function ranges(s) {
+        var end = isFinite(s.duration) ? s.duration : s.time;
+        var n = s.ready ? 1 : 0;
+        return {
+            length: n,
+            start: function (i) { if (i >= n) throw new DOMException('IndexSizeError'); return 0; },
+            end: function (i) { if (i >= n) throw new DOMException('IndexSizeError'); return end; }
+        };
+    }
+    readOnly('buffered', ranges);
+    readOnly('seekable', ranges);
+    readOnly('played', ranges);
+
+    function readWrite(name, get, set) {
+        Object.defineProperty(V, name, {
+            configurable: true,
+            get: function () {
+                return managed(this) ? get(state(this), this) : orig[name].get.call(this);
+            },
+            set: function (value) {
+                if (!managed(this))
+                    return orig[name].set.call(this, value);
+                set(state(this), value, this);
+            }
+        });
+    }
+    readWrite('playbackRate', function (s) { return s.rate; }, function (s, v, el) { s.rate = Number(v); fire(el, 'ratechange'); });
+    readWrite('defaultPlaybackRate', function () { return 1; }, function () {});
+    // the volume is the receiver's (its remote keys): only reported back
+    readWrite('volume', function (s) { return s.volume; }, function (s, v, el) { s.volume = Math.min(1, Math.max(0, Number(v) || 0)); fire(el, 'volumechange'); });
+    readWrite('muted', function (s, el) { return s.muted === null ? el.hasAttribute('muted') : s.muted; }, function (s, v, el) { s.muted = !!v; fire(el, 'volumechange'); });
+
+    // the hardware picture follows the element on the page
+    var lastWindow = '';
+    function updateWindow() {
+        var el = active;
+        if (!el)
+            return;
+        var r = el.getBoundingClientRect();
+        var vw = window.innerWidth, vh = window.innerHeight;
+        var x = Math.max(0, Math.round(r.left)), y = Math.max(0, Math.round(r.top));
+        var w = Math.round(Math.min(r.right, vw)) - x, h = Math.round(Math.min(r.bottom, vh)) - y;
+        var key = [x, y, w, h, vw, vh].join(',');
+        if (key === lastWindow)
+            return;
+        lastWindow = key;
+        log('window ' + key);
+        playerCall('/window', { x: x, y: y, width: w, height: h, page_width: vw, page_height: vh });
+    }
+    window.addEventListener('resize', updateWindow);
+
+    function onState(name, info) {
+        var el = active;
+        if (!el)
+            return;
+        var s = state(el);
+        log('state ' + name + ' ' + info);
+        if (name === 'playing') {
+            if (s.ready < 4) {
+                s.ready = 4;
+                ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough'].forEach(function (t) { fire(el, t); });
+            }
+            s.paused = false;
+            repunch(el);
+            updateWindow();
+            fire(el, 'playing');
+        } else if (name === 'paused') {
+            if (!s.paused) {
+                s.paused = true;
+                fire(el, 'pause');
+            }
+        } else if (name === 'ended') {
+            active = null;
+            unpunch();
+            s.started = false;
+            s.paused = true;
+            s.ended = true;
+            fire(el, 'pause');
+            fire(el, 'ended');
+            if (el.loop) {
+                s.time = 0;
+                startElement(el);
+            }
+        } else if (name === 'error') {
+            active = null;
+            unpunch();
+            s.started = false;
+            s.paused = true;
+            s.error = { code: 4, message: info, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
+            fire(el, 'error');
+        } else if (name === 'stopped') {
+            // stopped from here (another element, a new source): nothing to report
+        }
+    }
+
+    function onPosition(positionMs, durationMs) {
+        var el = active;
+        if (!el)
+            return;
+        var s = state(el);
+        s.time = positionMs / 1000;
+        var duration = durationMs > 0 ? durationMs / 1000 : Infinity;
+        if (duration !== s.duration) {
+            s.duration = duration;
+            fire(el, 'durationchange');
+        }
+        if (s.seeking) {
+            s.seeking = false;
+            fire(el, 'seeked');
+        }
+        fire(el, 'timeupdate');
+        repunch(el);
+        updateWindow();
+    }
+
+    /* ---- elements: <video> and <audio> get the interface ----------- */
+
+    function isMedia(node) {
+        return node && node.nodeType === 1 && (node.localName === 'video' || node.localName === 'audio');
+    }
+
+    function upgrade(el) {
+        if (nativeMedia || el.__nativeUpgraded)
+            return;
+        el.__nativeUpgraded = true;
+        Object.setPrototypeOf(el, el.localName === 'audio' ? HTMLAudioElement.prototype : HTMLVideoElement.prototype);
+        // a source in the markup, autoplay: as a media element would load it
+        if (el.autoplay && sourceOf(el))
+            setTimeout(function () { if (!state(el).started && el.isConnected) startElement(el); }, 0);
+    }
+
+    function upgradeTree(node) {
+        if (nativeMedia || !node || node.nodeType !== 1)
+            return;
+        if (isMedia(node))
+            upgrade(node);
+        if (node.querySelectorAll)
+            Array.prototype.forEach.call(node.querySelectorAll('video,audio'), upgrade);
+    }
+
+    if (!nativeMedia) {
+        var createElement = Document.prototype.createElement;
+        Document.prototype.createElement = function (name) {
+            var el = createElement.apply(this, arguments);
+            if (isMedia(el))
+                upgrade(el);
+            return el;
+        };
+        var createElementNS = Document.prototype.createElementNS;
+        Document.prototype.createElementNS = function (ns, name) {
+            var el = createElementNS.apply(this, arguments);
+            if (isMedia(el))
+                upgrade(el);
+            return el;
+        };
+    }
+
+    new MutationObserver(function (mutations) {
+        mutations.forEach(function (m) {
+            if (m.type === 'attributes') {
+                // setAttribute('src', ...) on an element of ours: a new source
+                var el = m.target;
+                if (isMedia(el) && el.__nativeUpgraded && managed(el)) {
+                    var src = el.getAttribute('src');
+                    if (src && absolute(src) !== state(el).src)
+                        setSource(el, src);
+                }
+                return;
+            }
+            m.addedNodes.forEach(upgradeTree);
+            // a removed element stops its playback
+            if (active)
+                m.removedNodes.forEach(function (node) {
+                    if (active && (node === active || (node.contains && node.contains(active))))
+                        stopElement(active);
+                });
+        });
+    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+
+    // the hardware picture lies below the page: keep media elements see-through
+    function ready() {
+        upgradeTree(document.documentElement);
+        var style = document.createElement('style');
+        style.textContent = 'video { display: inline-block; background: transparent !important; }';
+        (document.head || document.documentElement).appendChild(style);
+    }
+    if (document.readyState === 'loading')
+        document.addEventListener('DOMContentLoaded', ready);
+    else
+        ready();
+
+    // leaving the page ends its playback (the browser stops it too)
+    window.addEventListener('pagehide', function () { if (active) stopElement(active); });
+})();

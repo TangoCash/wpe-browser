@@ -19,6 +19,8 @@
  */
 #include "hbbtv.h"
 
+#include <wpe-stb/wpe-stb.h>
+
 #include <arpa/inet.h>
 #include <linux/input.h>
 #include <netinet/in.h>
@@ -43,6 +45,25 @@ struct state {
 	gboolean pause_next; /* the one play/pause key of some remotes */
 	const void *playpause_down;
 };
+
+void hbbtv_settings_for_box(WebKitSettings *settings)
+{
+	if (wpe_stb_skia_composition())
+		return;
+	WebKitFeatureList *features = webkit_settings_get_all_features();
+	gboolean found = FALSE;
+	for (gsize i = 0; i < webkit_feature_list_get_length(features); i++) {
+		WebKitFeature *f = webkit_feature_list_get(features, i);
+		if (!g_strcmp0(webkit_feature_get_identifier(f), "UseSkiaForComposition")) {
+			webkit_settings_set_feature_enabled(settings, f, FALSE);
+			found = TRUE;
+			break;
+		}
+	}
+	webkit_feature_list_unref(features);
+	if (!found)
+		fprintf(stderr, "hbbtv: WebKit has no feature UseSkiaForComposition, Skia composes\n");
+}
 
 static void state_clear(gpointer p)
 {
@@ -539,6 +560,7 @@ WebKitWebView *hbbtv_view_new(WebKitWebViewBackend *backend, WebKitWebView *rela
 		"javascript-can-open-windows-automatically", TRUE,
 		"enable-page-cache", FALSE,
 		NULL);
+	hbbtv_settings_for_box(settings);
 	char *ua = g_strdup_printf("%s HbbTV/1.4.1 (+DRM;;;;;) SmartTV2015", webkit_settings_get_user_agent(settings));
 	webkit_settings_set_user_agent(settings, ua);
 	g_free(ua);

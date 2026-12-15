@@ -36,6 +36,8 @@ const char platform_name[] = "nxpl";
 /* nxpl waits for the display in eglSwapBuffers */
 const unsigned platform_frame_interval = 0;
 
+const int platform_skia_composition = 1;
+
 void platform_view_size(uint32_t *width, uint32_t *height)
 {
 	(void)width;

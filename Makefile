@@ -44,7 +44,7 @@ $(B)/include/wpe-stb/wpe-stb.h: backend/wpe-stb.h
 CFLAGS_ALL = $(CFLAGS) -std=gnu11 -Wall -Wextra -Wno-unused-parameter -DDATADIR='"$(DATADIR)"' \
 	$(BACKEND_FLAGS) $(shell $(PKG_CONFIG) --cflags $(PKGS))
 
-$(B)/hbbtv.o: src/hbbtv.c src/hbbtv.h | $(B)
+$(B)/hbbtv.o: src/hbbtv.c src/hbbtv.h $(TARGETS) | $(B)
 	$(CC) $(CFLAGS_ALL) -fPIC -c -o $@ $<
 
 $(B)/libwpe-hbbtv.a: $(B)/hbbtv.o

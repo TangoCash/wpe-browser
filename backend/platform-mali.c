@@ -25,6 +25,13 @@ const char platform_name[] = "mali";
 /* the fbdev driver does not wait for the display in eglSwapBuffers */
 const unsigned platform_frame_interval = 16;
 
+/* The Mali-450 has GLES 2.0 only: Skia's GPU backend (Ganesh) gives no
+ * context on it (GrDirectContexts::MakeGL() fails), WebKit then paints on the
+ * CPU, but its Skia composition dereferences the missing context
+ * (ThreadedCompositor, WPE WebKit 2.54) and the web process dies. WebKit's
+ * TextureMapper composes with GLES 2.0. */
+const int platform_skia_composition = 0;
+
 static int fb_get(int fd, struct fb_var_screeninfo *vinfo)
 {
 	memset(vinfo, 0, sizeof(*vinfo));

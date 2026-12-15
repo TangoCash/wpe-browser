@@ -65,6 +65,12 @@ void hbbtv_view_stop_player(WebKitWebView *view);
  * loop. */
 void hbbtv_filter_new(const char *store_dir, void (*done)(WebKitUserContentFilter *filter, void *user), void *user);
 
+/* What the box's GL needs in the settings of a web view, for any view of a
+ * WPE browser on wpebackend-stb (hbbtv_view_new() does it for its own):
+ * where Skia has no GPU context (wpe_stb_skia_composition(), Mali), WebKit
+ * composes with TextureMapper, or its web process dies at the first frame. */
+void hbbtv_settings_for_box(WebKitSettings *settings);
+
 #ifdef __cplusplus
 }
 #endif

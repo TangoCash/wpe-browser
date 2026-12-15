@@ -22,4 +22,8 @@ void platform_window_destroy(void *window);
  * the display itself */
 extern const unsigned platform_frame_interval;
 
+/* whether WebKit may compose the layers with Skia on this GL; see
+ * wpe_stb_skia_composition() */
+extern const int platform_skia_composition;
+
 #endif

@@ -99,6 +99,11 @@ __attribute__((visibility("default"))) void wpe_stb_view_size(uint32_t *width, u
 	platform_view_size(width, height);
 }
 
+__attribute__((visibility("default"))) int wpe_stb_skia_composition(void)
+{
+	return platform_skia_composition;
+}
+
 __attribute__((visibility("default"))) struct wpe_view_backend *wpe_stb_view_backend_create(uint32_t width, uint32_t height)
 {
 	/* read by view_create() before this returns */

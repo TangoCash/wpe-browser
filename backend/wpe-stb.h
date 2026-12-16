@@ -1,4 +1,4 @@
-/* wpebackend-stb: libwpe backend for the set-top boxes (Broadcom nxpl, Mali fbdev) */
+/* wpebackend-stb: libwpe backend for the set-top boxes (Broadcom nxpl or v3dplatform, Mali fbdev) */
 #ifndef WPE_STB_H
 #define WPE_STB_H
 
@@ -15,8 +15,8 @@ extern "C" {
 
 /* The view backend for webkit_web_view_backend_new(): a full-screen
  * surface. nxpl: width x height, scaled to the display (the video mode);
- * Mali: the size of the framebuffer (fb0), which the hardware scales,
- * whatever is asked for. */
+ * Mali and v3d: the size of the framebuffer (fb0), whatever is asked for
+ * (Mali: the hardware scales it). */
 struct wpe_view_backend *wpe_stb_view_backend_create(uint32_t width, uint32_t height);
 
 /* The size wpe_stb_view_backend_create() makes of width x height (Mali:

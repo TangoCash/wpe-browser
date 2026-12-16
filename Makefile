@@ -1,7 +1,7 @@
 # wpe-browser: the HbbTV browser, its libwpe backend and libwpe-hbbtv (what
 # makes a web view an HbbTV one, for other WPE browsers too: src/hbbtv.h)
 #
-#   make [PLATFORM=nxpl|mali] [B=builddir]
+#   make [PLATFORM=nxpl|v3d|mali] [B=builddir]
 #   make install DESTDIR=... [PREFIX=/usr]
 #
 # Cross builds: CC, CFLAGS, LDFLAGS and a PKG_CONFIG for the target from the

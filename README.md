@@ -6,14 +6,14 @@ channel on a transparent page above the TV picture and plays the application's
 videos on the receiver's own decoders.
 
 Made for receivers running [neutrino](https://github.com/neutrino-images); the
-backend covers the Broadcom (Nexus, e.g. hd51, Vu+ 4K) and HiSilicon (Mali-450,
-e.g. hd60, hd61) boxes.
+backend covers the Broadcom (Nexus, e.g. hd51, Vu+ 4K; v3dplatform, e.g. the
+Edision OS mio 4K) and HiSilicon (Mali-450, e.g. hd60, hd61) boxes.
 
 ## Parts
 
 | Path | What |
 |------|------|
-| `backend/` | `libWPEBackend-stb.so`, a libwpe backend: WebKit renders with EGL straight into a native window of the box's GL driver. `PLATFORM=nxpl`: an NXPL window on the Broadcom graphics plane, scaled to the display; each window takes the first free nxpl client ID, so several views or browsers can be on the display at once, a later one above. `PLATFORM=mali`: an fbdev window on `/dev/fb0` (Mali-450, GLES 2.0), as large as the framebuffer (one view at a time). |
+| `backend/` | `libWPEBackend-stb.so`, a libwpe backend: WebKit renders with EGL straight into a native window of the box's GL driver. `PLATFORM=nxpl`: an NXPL window on the Broadcom graphics plane, scaled to the display; each window takes the first free nxpl client ID, so several views or browsers can be on the display at once, a later one above. `PLATFORM=v3d`: a V3D window of the v3dplatform layer (Broadcom drivers without Nexus, e.g. Edision), which renders into `/dev/fb0` as Mali does: as large as the framebuffer, unscaled (one view at a time). `PLATFORM=mali`: an fbdev window on `/dev/fb0` (Mali-450, GLES 2.0), as large as the framebuffer (one view at a time). |
 | `src/hbbtv.c` | `libwpe-hbbtv.a` (`<wpe-hbbtv/hbbtv.h>`): what makes a web view an HbbTV one - the scripts, the XHTML type, the keys, the player bridge, the content filter - for other WPE browsers too (an HbbTV view next to their own). |
 | `src/` (the rest) | `wpe-browser`: options, the remote control, screenshots. |
 | `js/hbbtv_polyfill.js` | The HbbTV/OIPF API (application manager, keysets, video/broadcast and A/V control objects), from [openhbbtvbrowser](https://github.com/oe-alliance/openhbbtvbrowser) (MIT, `js/LICENSE.openhbbtvbrowser`); changed: no dash.js player when the receiver plays the video. |
@@ -80,7 +80,7 @@ wpe-browser [--onid N --tsid N --sid N] [--lang DEU] [--size 1280x720]
 ```
 
 The page is 1280x720, the size HbbTV applications are made for; the nxpl
-backend scales it to the display. On Mali the window has the framebuffer's
+backend scales it to the display. On Mali and v3d the window has the framebuffer's
 size; a larger one zooms the page (viewport included), so that it still
 measures 1280 wide. `WEBKIT_SKIA_ENABLE_CPU_RENDERING=1` switches WebKit to CPU
 rendering, should a GL driver not cope.
@@ -88,11 +88,12 @@ rendering, should a GL driver not cope.
 ## Building
 
 Needs WPE WebKit 2.54 with the legacy API (`-DENABLE_WPE_LEGACY_API=ON`), libwpe,
-GLib and the box's EGL/GLES (Broadcom: `libnxpl`, `libnexus`, `libv3ddriver`;
-HiSilicon: `libMali` and `EGL/fbdev_window.h`).
+GLib and the box's EGL/GLES (Broadcom: `libnxpl`, `libnexus`, `libv3ddriver`,
+or `libv3dplatform`, `libv3ddriver` and `v3dplatform.h`; HiSilicon: `libMali`
+and `EGL/fbdev_window.h`).
 
 ```
-make CC=... CFLAGS=... LDFLAGS=... PKG_CONFIG=... PLATFORM=nxpl
+make CC=... CFLAGS=... LDFLAGS=... PKG_CONFIG=... PLATFORM=nxpl|v3d|mali
 make install DESTDIR=... PREFIX=/usr
 make install-wpe-browser-plugin DESTDIR=...
 ```
@@ -115,7 +116,7 @@ player (ARD mediathek) - pages, navigation, videos on the receiver's player
 (play, pause, back, end), quitting. libwpe-hbbtv as a second view of another
 WPE browser on the same box (its own web process and window): ZDF start
 application and mediathek with video, the content filter. The Mali backend
-builds but has not run on a box yet; neither has a Vu+.
+builds but has not run on a box yet; neither has a Vu+, nor the v3d backend.
 
 ## License
 

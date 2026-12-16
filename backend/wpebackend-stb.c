@@ -54,6 +54,9 @@ struct view {
 	uint32_t width, height;
 };
 
+/* views of this process; the last one closed lets the platform clear up */
+static unsigned views;
+
 static void *view_create(void *params, struct wpe_view_backend *backend)
 {
 	const uint32_t *size = params;
@@ -61,12 +64,15 @@ static void *view_create(void *params, struct wpe_view_backend *backend)
 	v->backend = backend;
 	v->width = size[0];
 	v->height = size[1];
+	views++;
 	return v;
 }
 
 static void view_destroy(void *data)
 {
 	free(data);
+	if (views && !--views)
+		platform_views_closed();
 }
 
 static void view_initialize(void *data)

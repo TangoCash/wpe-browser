@@ -11,6 +11,10 @@ extern const char platform_name[];
  * asked for (Mali: the framebuffer's, the window can't be scaled) */
 void platform_view_size(uint32_t *width, uint32_t *height);
 
+/* UI process: the last view is gone (the browser quits, or closed its
+ * views); Mali: fb0 cleared, as the driver keeps the last frame shown */
+void platform_views_closed(void);
+
 /* web process: once, before the EGL display is opened */
 void platform_init(void);
 

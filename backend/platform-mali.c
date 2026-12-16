@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #define FB_DEVICE "/dev/fb0"
@@ -78,6 +79,41 @@ void platform_init(void)
 	vinfo.transp.offset = 24;
 	if (ioctl(fd, FBIOPUT_VSCREENINFO, &vinfo) < 0)
 		perror("wpebackend-stb: " FB_DEVICE ": 32 bpp ARGB");
+	close(fd);
+}
+
+/* The fbdev driver shows the last frame drawn until someone else draws:
+ * after the browser it stayed over the video and neutrino's OSD. Both
+ * pages of fb0 (EGL flips between them) to transparent black, shown from
+ * the first one again. */
+void platform_views_closed(void)
+{
+	struct fb_var_screeninfo vinfo;
+	struct fb_fix_screeninfo finfo;
+	size_t size;
+	void *mem;
+	int fd = open(FB_DEVICE, O_RDWR | O_CLOEXEC);
+
+	if (fd < 0 || fb_get(fd, &vinfo) < 0 || ioctl(fd, FBIOGET_FSCREENINFO, &finfo) < 0) {
+		perror("wpebackend-stb: " FB_DEVICE ": clear");
+		if (fd >= 0)
+			close(fd);
+		return;
+	}
+	size = (size_t)finfo.line_length * vinfo.yres_virtual;
+	if (!size || size > finfo.smem_len)
+		size = finfo.smem_len;
+	mem = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (mem != MAP_FAILED) {
+		memset(mem, 0, size);
+		munmap(mem, size);
+	} else {
+		perror("wpebackend-stb: " FB_DEVICE ": mmap");
+	}
+	if (vinfo.yoffset || vinfo.xoffset) {
+		vinfo.xoffset = vinfo.yoffset = 0;
+		ioctl(fd, FBIOPAN_DISPLAY, &vinfo);
+	}
 	close(fd);
 }
 

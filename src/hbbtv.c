@@ -44,6 +44,8 @@ struct state {
 	gboolean hint_shown;
 	gboolean pause_next; /* the one play/pause key of some remotes */
 	const void *playpause_down;
+	int gone; /* web process deaths since gone_since (monotonic, us) */
+	gint64 gone_since;
 };
 
 void hbbtv_settings_for_box(WebKitSettings *settings)
@@ -426,11 +428,27 @@ static gboolean on_load_failed(WebKitWebView *v, WebKitLoadEvent e, const char *
 	return FALSE;
 }
 
+/* a web process that dies again at once (at its start, say, where the box's
+ * GL fails) is not started over and over, until the next one cannot be
+ * spawned any more: a few times, then the view stays empty */
+#define GONE_MAX 3
+#define GONE_WINDOW_US (30 * G_USEC_PER_SEC)
+
 static void on_process_gone(WebKitWebView *v, WebKitWebProcessTerminationReason r, gpointer d)
 {
 	(void)d;
-	fprintf(stderr, "web process gone (%d), loading again\n", r);
+	struct state *s = state_of(v);
+	gint64 now = g_get_monotonic_time();
 	hbbtv_view_stop_player(v);
+	if (!s->gone || now - s->gone_since > GONE_WINDOW_US) {
+		s->gone = 0;
+		s->gone_since = now;
+	}
+	if (++s->gone > GONE_MAX) {
+		fprintf(stderr, "web process gone (%d) %d times in a row, not loading again\n", r, s->gone);
+		return;
+	}
+	fprintf(stderr, "web process gone (%d), loading again\n", r);
 	webkit_web_view_reload(v);
 }
 

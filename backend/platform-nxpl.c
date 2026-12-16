@@ -50,8 +50,13 @@ void platform_init(void)
 {
 	if (nxpl)
 		return;
-	NEXUS_Platform_AuthenticatedJoin(NULL);
+	/* the web process joins the Nexus server of the box's driver as a
+	   client; without it, nxpl has no display to register with */
+	int rc = NEXUS_Platform_AuthenticatedJoin(NULL);
+	if (rc)
+		fprintf(stderr, "wpebackend-stb: NEXUS_Platform_AuthenticatedJoin failed (%d)\n", rc);
 	NXPL_RegisterNexusDisplayPlatform(&nxpl, NULL);
+	fprintf(stderr, "wpebackend-stb: nxpl display platform %p\n", nxpl);
 }
 
 void *platform_window_create(uint32_t width, uint32_t height)

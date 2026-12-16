@@ -84,3 +84,8 @@ void platform_window_destroy(void *window)
 {
 	NXPL_DestroyNativeWindow(window);
 }
+
+/* NXPL: the surfaces go with their clients */
+void platform_views_closed(void)
+{
+}

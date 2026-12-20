@@ -1,7 +1,8 @@
 /* wpebackend-stb, Broadcom Nexus boxes: EGL renders into an NXPL native
  * window on the graphics plane, as WPEBackend-rdk's bcm-nexus backend and
  * our qt5base eglfs_nxpl patch (package/qt5/qt5base/patches) do; the window
- * is scaled to the display. */
+ * is scaled to the display. The driver's functions come through dlsym()
+ * (platform.c), the declarations are ours. */
 #include "platform.h"
 
 #include <stdbool.h>
@@ -25,20 +26,30 @@ typedef struct {
 	NEXUS_BlendEquation colorBlend, alphaBlend;
 	uint32_t magic;
 } NXPL_NativeWindowInfoEXT;
-void NXPL_RegisterNexusDisplayPlatform(NXPL_PlatformHandle *handle, void *display);
-void NXPL_GetDefaultNativeWindowInfoEXT(NXPL_NativeWindowInfoEXT *info);
-void *NXPL_CreateNativeWindowEXT(const NXPL_NativeWindowInfoEXT *info);
-void NXPL_DestroyNativeWindow(void *nativeWin);
-int NEXUS_Platform_AuthenticatedJoin(const void *settings);
+static void (*NXPL_RegisterNexusDisplayPlatform)(NXPL_PlatformHandle *handle, void *display);
+static void (*NXPL_GetDefaultNativeWindowInfoEXT)(NXPL_NativeWindowInfoEXT *info);
+static void *(*NXPL_CreateNativeWindowEXT)(const NXPL_NativeWindowInfoEXT *info);
+static void (*NXPL_DestroyNativeWindow)(void *nativeWin);
+static int (*NEXUS_Platform_AuthenticatedJoin)(const void *settings);
 
-const char platform_name[] = "nxpl";
+/* the GL driver first: libnxpl takes its BEGL_* functions from it */
+static int probe(void)
+{
+	void *nexus, *lib;
 
-/* nxpl waits for the display in eglSwapBuffers */
-const unsigned platform_frame_interval = 0;
+	if (!platform_load("libv3ddriver.so") || !(nexus = platform_load("libnexus.so")) ||
+	    !(lib = platform_load("libnxpl.so")))
+		return 0;
+	NXPL_RegisterNexusDisplayPlatform = platform_sym(lib, "NXPL_RegisterNexusDisplayPlatform");
+	NXPL_GetDefaultNativeWindowInfoEXT = platform_sym(lib, "NXPL_GetDefaultNativeWindowInfoEXT");
+	NXPL_CreateNativeWindowEXT = platform_sym(lib, "NXPL_CreateNativeWindowEXT");
+	NXPL_DestroyNativeWindow = platform_sym(lib, "NXPL_DestroyNativeWindow");
+	NEXUS_Platform_AuthenticatedJoin = platform_sym(nexus, "NEXUS_Platform_AuthenticatedJoin");
+	return NXPL_RegisterNexusDisplayPlatform && NXPL_GetDefaultNativeWindowInfoEXT && NXPL_CreateNativeWindowEXT &&
+	       NXPL_DestroyNativeWindow && NEXUS_Platform_AuthenticatedJoin;
+}
 
-const int platform_skia_composition = 1;
-
-void platform_view_size(uint32_t *width, uint32_t *height)
+static void view_size(uint32_t *width, uint32_t *height)
 {
 	(void)width;
 	(void)height;
@@ -46,7 +57,7 @@ void platform_view_size(uint32_t *width, uint32_t *height)
 
 static NXPL_PlatformHandle nxpl;
 
-void platform_init(void)
+static void init(void)
 {
 	if (nxpl)
 		return;
@@ -59,7 +70,7 @@ void platform_init(void)
 	fprintf(stderr, "wpebackend-stb: nxpl display platform %p\n", nxpl);
 }
 
-void *platform_window_create(uint32_t width, uint32_t height)
+static void *window_create(uint32_t width, uint32_t height)
 {
 	NXPL_NativeWindowInfoEXT info;
 	NXPL_GetDefaultNativeWindowInfoEXT(&info);
@@ -85,12 +96,25 @@ void *platform_window_create(uint32_t width, uint32_t height)
 	return NULL;
 }
 
-void platform_window_destroy(void *window)
+static void window_destroy(void *window)
 {
 	NXPL_DestroyNativeWindow(window);
 }
 
 /* NXPL: the surfaces go with their clients */
-void platform_views_closed(void)
+static void views_closed(void)
 {
 }
+
+const struct platform platform_nxpl = {
+	.name = "nxpl",
+	.probe = probe,
+	.view_size = view_size,
+	.views_closed = views_closed,
+	.init = init,
+	.window_create = window_create,
+	.window_destroy = window_destroy,
+	/* nxpl waits for the display in eglSwapBuffers */
+	.frame_interval = 0,
+	.skia_composition = 1,
+};

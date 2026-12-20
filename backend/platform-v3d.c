@@ -7,35 +7,53 @@
  * fbdev EGL of the Mali boxes: the OSD plane, which the hardware blends
  * over the video plane. So it goes as on Mali: fb0 at 32 bpp ARGB, the
  * window as large as fb0 and unscaled (as in eglfs_brcmstb), one view at a
- * time, fb0 cleared when the last view is gone. Not tried on a box yet. */
+ * time, fb0 cleared when the last view is gone. The layer's functions come
+ * through dlsym() (platform.c); its types as in its v3dplatform.h. Not tried
+ * on a box yet. */
 #include "platform.h"
 #include "fb.h"
 
 #include <EGL/egl.h>
-#include <v3dplatform.h>
 
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
-const char platform_name[] = "v3d";
+/* from v3dplatform.h of the driver (edision-libgles) */
+typedef void *V3D_PlatformHandle;
+typedef struct {
+	uint32_t width, height, x, y;
+	bool stretch;
+	uint32_t clientID, zOrder;
+} V3D_NativeWindowInfo;
+static void (*V3D_RegisterDisplayPlatform)(V3D_PlatformHandle *handlep, void *display);
+static void *(*V3D_CreateNativeWindow)(const V3D_NativeWindowInfo *info);
+static void (*V3D_DestroyNativeWindow)(void *nativeWin);
 
-/* the same v3d driver as with nxpl: eglSwapBuffers waits for the display */
-const unsigned platform_frame_interval = 0;
-
-/* the same GPU as the nxpl boxes (GLES 3), where Skia composes fine */
-const int platform_skia_composition = 1;
+/* libv3dplatform needs libv3ddriver itself */
+static int probe(void)
+{
+	void *lib = platform_load("libv3dplatform.so.2");
+	if (!lib)
+		lib = platform_load("libv3dplatform.so");
+	if (!lib)
+		return 0;
+	V3D_RegisterDisplayPlatform = platform_sym(lib, "V3D_RegisterDisplayPlatform");
+	V3D_CreateNativeWindow = platform_sym(lib, "V3D_CreateNativeWindow");
+	V3D_DestroyNativeWindow = platform_sym(lib, "V3D_DestroyNativeWindow");
+	return V3D_RegisterDisplayPlatform && V3D_CreateNativeWindow && V3D_DestroyNativeWindow;
+}
 
 /* the view as large as fb0, as eglfs_brcmstb's screenSize() */
-void platform_view_size(uint32_t *width, uint32_t *height)
+static void view_size(uint32_t *width, uint32_t *height)
 {
 	fb_view_size(width, height);
 }
 
 static V3D_PlatformHandle v3d;
 
-void platform_init(void)
+static void init(void)
 {
 	if (v3d)
 		return;
@@ -44,7 +62,7 @@ void platform_init(void)
 }
 
 /* as eglfs_brcmstb's createNativeWindow() */
-void *platform_window_create(uint32_t width, uint32_t height)
+static void *window_create(uint32_t width, uint32_t height)
 {
 	V3D_NativeWindowInfo info;
 	void *window;
@@ -61,12 +79,26 @@ void *platform_window_create(uint32_t width, uint32_t height)
 	return window;
 }
 
-void platform_window_destroy(void *window)
+static void window_destroy(void *window)
 {
 	V3D_DestroyNativeWindow(window);
 }
 
-void platform_views_closed(void)
+static void views_closed(void)
 {
 	fb_clear();
 }
+
+const struct platform platform_v3d = {
+	.name = "v3d",
+	.probe = probe,
+	.view_size = view_size,
+	.views_closed = views_closed,
+	.init = init,
+	.window_create = window_create,
+	.window_destroy = window_destroy,
+	/* the same v3d driver as with nxpl: eglSwapBuffers waits for the display */
+	.frame_interval = 0,
+	/* the same GPU as the nxpl boxes (GLES 3), where Skia composes fine */
+	.skia_composition = 1,
+};

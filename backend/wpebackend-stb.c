@@ -2,7 +2,9 @@
  *
  * The web process renders with EGL straight into a native window of the
  * box's driver (platform-nxpl.c: Broadcom NXPL window on the graphics
- * plane; platform-mali.c: Mali fbdev window on fb0). The UI process side
+ * plane; platform-v3d.c: V3D window of the v3dplatform layer on fb0;
+ * platform-mali.c: Mali fbdev window on fb0), chosen at run time by the
+ * driver the box has (platform.c). The UI process side
  * only hands out the size and the activity state; nothing is passed between
  * the processes (the host fds are one end of a socketpair nobody reads).
  */
@@ -72,7 +74,7 @@ static void view_destroy(void *data)
 {
 	free(data);
 	if (views && !--views)
-		platform_views_closed();
+		platform_get()->views_closed();
 }
 
 static void view_initialize(void *data)
@@ -102,12 +104,12 @@ __attribute__((visibility("default"))) void wpe_stb_view_size(uint32_t *width, u
 		*width = 1280;
 		*height = 720;
 	}
-	platform_view_size(width, height);
+	platform_get()->view_size(width, height);
 }
 
 __attribute__((visibility("default"))) int wpe_stb_skia_composition(void)
 {
-	return platform_skia_composition;
+	return platform_get()->skia_composition;
 }
 
 __attribute__((visibility("default"))) struct wpe_view_backend *wpe_stb_view_backend_create(uint32_t width, uint32_t height)
@@ -123,7 +125,7 @@ __attribute__((visibility("default"))) struct wpe_view_backend *wpe_stb_view_bac
 static void *egl_create(int host_fd)
 {
 	close(host_fd);
-	platform_init();
+	platform_get()->init();
 	return (void *)1;
 }
 
@@ -184,7 +186,7 @@ static void target_destroy(void *data)
 	struct target *t = data;
 	target_drop_pending(t);
 	if (t->window)
-		platform_window_destroy(t->window);
+		platform_get()->window_destroy(t->window);
 	if (t->context)
 		g_main_context_unref(t->context);
 	free(t);
@@ -194,10 +196,10 @@ static void target_initialize(void *data, void *backend, uint32_t width, uint32_
 {
 	(void)backend;
 	struct target *t = data;
-	t->window = platform_window_create(width, height);
+	t->window = platform_get()->window_create(width, height);
 	t->width = width;
 	t->height = height;
-	fprintf(stderr, "wpebackend-stb: %s window %ux%u %p\n", platform_name, width, height, t->window);
+	fprintf(stderr, "wpebackend-stb: %s window %ux%u %p\n", platform_get()->name, width, height, t->window);
 }
 
 static EGLNativeWindowType target_get_native_window(void *data)
@@ -234,20 +236,21 @@ static gboolean target_complete(gpointer data)
 /* eglSwapBuffers has returned: the next frame may start, from the
  * compositor's run loop, not inside its call. nxpl waits for the display
  * in eglSwapBuffers; elsewhere the frames are held to
- * platform_frame_interval, counted from the start of this one. */
+ * the platform's frame_interval, counted from the start of this one. */
 static void target_frame_rendered(void *data)
 {
 	struct target *t = data;
 	if (t->pending)
 		return;
 	gint64 wait = 0;
-	if (platform_frame_interval) {
-		gint64 due = t->last_frame + (gint64)platform_frame_interval * 1000;
+	unsigned interval = platform_get()->frame_interval;
+	if (interval) {
+		gint64 due = t->last_frame + (gint64)interval * 1000;
 		wait = (due - g_get_monotonic_time() + 999) / 1000;
 		if (wait < 0)
 			wait = 0;
-		if (wait > platform_frame_interval)
-			wait = platform_frame_interval;
+		if (wait > interval)
+			wait = interval;
 	}
 	t->pending = wait ? g_timeout_source_new((guint)wait) : g_idle_source_new();
 	g_source_set_priority(t->pending, G_PRIORITY_DEFAULT);
@@ -260,7 +263,7 @@ static void target_deinitialize(void *data)
 	struct target *t = data;
 	target_drop_pending(t);
 	if (t->window) {
-		platform_window_destroy(t->window);
+		platform_get()->window_destroy(t->window);
 		t->window = NULL;
 	}
 }

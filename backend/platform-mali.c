@@ -4,34 +4,37 @@
  * deviceintegration/eglfs_mali): fb0 set to 32 bpp ARGB, the window as
  * large as fb0. The hardware scales fb0 to the display and blends it over
  * the video plane by its alpha; the window itself can't be stretched, so
- * the view takes fb0's size. */
+ * the view takes fb0's size. The fbdev window is a plain struct, as in the
+ * driver's EGL/fbdev_window.h; the driver itself is WebKit's EGL. */
 #include "platform.h"
 #include "fb.h"
-
-#include <EGL/fbdev_window.h>
 
 #include <stdint.h>
 #include <stdlib.h>
 
-const char platform_name[] = "mali";
+/* EGL/fbdev_window.h (hd6x-libgles) */
+typedef struct {
+	unsigned short width, height;
+} fbdev_window;
 
-/* the fbdev driver does not wait for the display in eglSwapBuffers */
-const unsigned platform_frame_interval = 16;
+static int probe(void)
+{
+	return platform_load("libMali.so") != NULL;
+}
 
 /* The Mali-450 has GLES 2.0 only: Skia's GPU backend (Ganesh) gives no
  * context on it (GrDirectContexts::MakeGL() fails), WebKit then paints on the
  * CPU, but its Skia composition dereferences the missing context
  * (ThreadedCompositor, WPE WebKit 2.54) and the web process dies. WebKit's
- * TextureMapper composes with GLES 2.0. */
-const int platform_skia_composition = 0;
+ * TextureMapper composes with GLES 2.0 (skia_composition 0). */
 
-void platform_view_size(uint32_t *width, uint32_t *height)
+static void view_size(uint32_t *width, uint32_t *height)
 {
 	fb_view_size(width, height);
 }
 
 /* 32 bpp ARGB, as eglfs_mali's platformInit() */
-void platform_init(void)
+static void init(void)
 {
 	static int done;
 
@@ -41,12 +44,12 @@ void platform_init(void)
 	fb_set_argb32();
 }
 
-void platform_views_closed(void)
+static void views_closed(void)
 {
 	fb_clear();
 }
 
-void *platform_window_create(uint32_t width, uint32_t height)
+static void *window_create(uint32_t width, uint32_t height)
 {
 	fbdev_window *window = malloc(sizeof(*window));
 	if (!window)
@@ -56,7 +59,20 @@ void *platform_window_create(uint32_t width, uint32_t height)
 	return window;
 }
 
-void platform_window_destroy(void *window)
+static void window_destroy(void *window)
 {
 	free(window);
 }
+
+const struct platform platform_mali = {
+	.name = "mali",
+	.probe = probe,
+	.view_size = view_size,
+	.views_closed = views_closed,
+	.init = init,
+	.window_create = window_create,
+	.window_destroy = window_destroy,
+	/* the fbdev driver does not wait for the display in eglSwapBuffers */
+	.frame_interval = 16,
+	.skia_composition = 0,
+};

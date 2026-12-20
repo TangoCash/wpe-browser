@@ -75,9 +75,14 @@ page and logs the result (JSON), for debugging.
 
 ```
 wpe-browser [--onid N --tsid N --sid N] [--lang DEU] [--size 1280x720]
-            [--data /usr/share/wpe-browser] [--command-fifo PATH]
-            [--screen-file PATH] [--enable-script-debugging] [--allow-local] URL
+            [--data /usr/share/wpe-browser] [--profile /var/tuxbox/config/wpe-browser]
+            [--command-fifo PATH] [--screen-file PATH] [--enable-script-debugging]
+            [--allow-local] URL
 ```
+
+The profile keeps cookies (`cookies.sqlite`), local storage and IndexedDB of
+the applications across starts, so logins stay; the HTTP cache is in
+`/tmp/wpe-browser-cache`. Remove the profile directory to log out of everything.
 
 The page is 1280x720, the size HbbTV applications are made for; the nxpl
 backend scales it to the display. On Mali and v3d the window has the framebuffer's

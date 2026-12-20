@@ -6,6 +6,8 @@
  *     --size WxH                  the page (default 1280x720, the HbbTV size;
  *                                 the backend scales it to the display)
  *     --data DIR                  the scripts (default /usr/share/wpe-browser)
+ *     --profile DIR               cookies, local storage, IndexedDB: kept across
+ *                                 starts, so logins stay (default /var/tuxbox/config/wpe-browser)
  *     --command-fifo PATH         requests ("screenshot", "js CODE"), default /tmp/wpe-browser.cmd
  *     --screen-file PATH          the screenshot, default /tmp/wpe-browser.screen
  *     --enable-script-debugging   the polyfill's and the video script's log
@@ -33,12 +35,19 @@
 #ifndef DATADIR
 #define DATADIR "/usr/share/wpe-browser"
 #endif
+#ifndef PROFILEDIR
+#define PROFILEDIR "/var/tuxbox/config/wpe-browser"
+#endif
+/* the HTTP cache in RAM: no flash writes for what is fetched again anyway */
+#define CACHEDIR "/tmp/wpe-browser-cache"
 #define VERSION "0.1"
 
 WebKitWebView *view;
 static GMainLoop *loop;
 
 static const char *data_dir = DATADIR;
+static const char *profile_dir = PROFILEDIR;
+static WebKitNetworkSession *session;
 static const char *command_fifo = "/tmp/wpe-browser.cmd";
 static const char *screen_file = "/tmp/wpe-browser.screen";
 
@@ -170,10 +179,30 @@ static void start_view(WebKitUserContentFilter *filter, void *d)
 	(void)d;
 	start.options.filter = filter;
 	WebKitWebViewBackend *backend = webkit_web_view_backend_new(wpe_stb_view_backend_create(start.width, start.height), NULL, NULL);
-	view = hbbtv_view_new(backend, NULL, NULL, &start.options);
+	view = hbbtv_view_new(backend, NULL, session, &start.options);
 	if (filter)
 		webkit_user_content_filter_unref(filter);
 	webkit_web_view_load_uri(view, start.url);
+}
+
+/* ---- the profile ----------------------------------------------------- */
+
+/* A session that keeps its data in profile_dir: cookies (SQLite, written as
+ * they change, so a kill keeps them too), local storage and IndexedDB of
+ * the applications; logins stay across starts. Without a usable directory
+ * an ephemeral one, as before. */
+static WebKitNetworkSession *session_new(void)
+{
+	if (g_mkdir_with_parents(profile_dir, 0700) < 0) {
+		fprintf(stderr, "%s: %s, nothing is kept\n", profile_dir, strerror(errno));
+		return webkit_network_session_new_ephemeral();
+	}
+	WebKitNetworkSession *s = webkit_network_session_new(profile_dir, CACHEDIR);
+	char *cookies = g_build_filename(profile_dir, "cookies.sqlite", NULL);
+	webkit_cookie_manager_set_persistent_storage(webkit_network_session_get_cookie_manager(s), cookies,
+						     WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE);
+	g_free(cookies);
+	return s;
 }
 
 /* ---- main ---------------------------------------------------------- */
@@ -181,7 +210,7 @@ static void start_view(WebKitUserContentFilter *filter, void *d)
 static void usage(const char *name)
 {
 	fprintf(stderr,
-		"usage: %s [--onid N --tsid N --sid N] [--lang LANG] [--size WxH] [--data DIR]\n"
+		"usage: %s [--onid N --tsid N --sid N] [--lang LANG] [--size WxH] [--data DIR] [--profile DIR]\n"
 		"       [--command-fifo PATH] [--screen-file PATH] [--enable-script-debugging] [--allow-local] URL\n",
 		name);
 }
@@ -220,6 +249,8 @@ int main(int argc, char **argv)
 				sscanf(v, "%ux%u", &width, &height);
 			else if (!strcmp(a, "--data"))
 				data_dir = v;
+			else if (!strcmp(a, "--profile"))
+				profile_dir = v;
 			else if (!strcmp(a, "--command-fifo"))
 				command_fifo = v;
 			else if (!strcmp(a, "--screen-file"))
@@ -269,6 +300,7 @@ int main(int argc, char **argv)
 	start.options.api_port = 80;
 	start.options.api_path = "/api/v1/hbbtv";
 	start.options.api_token = getenv("HBBTV_TOKEN");
+	session = session_new();
 	start.url = url;
 	start.width = width;
 	start.height = height;
@@ -292,5 +324,6 @@ int main(int argc, char **argv)
 		hbbtv_view_stop_player(view);
 		g_object_unref(view);
 	}
+	g_object_unref(session);
 	return 0;
 }

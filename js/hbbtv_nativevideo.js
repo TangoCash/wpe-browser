@@ -709,6 +709,152 @@
     else
         ready();
 
-    // leaving the page ends its playback (the browser stops it too)
-    window.addEventListener('pagehide', function () { if (active) stopElement(active); });
+    /* ---- the TV window (video/broadcast) ---------------------------- */
+
+    // A video/broadcast object shows the live picture in its box (the TV
+    // window of a start page). The receiver scales the picture into it
+    // (/window without a video of the application), and the page gets a
+    // hole there: the backgrounds behind the object are masked out in its
+    // box only (the rest of the page keeps them); those of html and body,
+    // which paint the whole canvas, move to a layer of their own for that.
+    // While an application video plays, that one has the picture.
+    var tv = { el: null, key: null, masked: [], layer: null, roots: [] };
+    var TV_STYLE = ['-webkit-mask-image', '-webkit-mask-size', '-webkit-mask-position',
+                    '-webkit-mask-repeat', '-webkit-mask-composite'];
+
+    function tvObject() {
+        var list = document.getElementsByTagName('object');
+        for (var i = 0; i < list.length; i++) {
+            var o = list[i];
+            if (String(o.getAttribute('type') || o.type || '').toLowerCase() !== 'video/broadcast')
+                continue;
+            var r = o.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0 && getComputedStyle(o).visibility !== 'hidden')
+                return o;
+        }
+        return null;
+    }
+    function painted(e) {
+        var c = getComputedStyle(e);
+        return c.backgroundImage !== 'none' || !/^(transparent|rgba\(.*,\s*0\))$/.test(c.backgroundColor);
+    }
+    function saveStyle(e, props) {
+        return props.map(function (p) { return [p, e.style.getPropertyValue(p), e.style.getPropertyPriority(p)]; });
+    }
+    function restoreStyle(e, saved) {
+        saved.forEach(function (s) {
+            if (s[1])
+                e.style.setProperty(s[0], s[1], s[2]);
+            else
+                e.style.removeProperty(s[0]);
+        });
+    }
+    // everything of e outside the box r (page coordinates) stays
+    function maskOut(e, r) {
+        var b = e.getBoundingClientRect();
+        tv.masked.push([e, saveStyle(e, TV_STYLE)]);
+        e.style.setProperty('-webkit-mask-image', 'linear-gradient(#000,#000), linear-gradient(#000,#000)', 'important');
+        e.style.setProperty('-webkit-mask-size', '100% 100%, ' + r.width + 'px ' + r.height + 'px', 'important');
+        e.style.setProperty('-webkit-mask-position', '0 0, ' + (r.left - b.left) + 'px ' + (r.top - b.top) + 'px', 'important');
+        e.style.setProperty('-webkit-mask-repeat', 'no-repeat', 'important');
+        e.style.setProperty('-webkit-mask-composite', 'xor', 'important');
+    }
+    function tvUnmask() {
+        tv.masked.forEach(function (m) { restoreStyle(m[0], m[1]); });
+        tv.masked = [];
+        tv.roots.forEach(function (m) { restoreStyle(m[0], m[1]); });
+        tv.roots = [];
+        if (tv.layer && tv.layer.parentNode)
+            tv.layer.parentNode.removeChild(tv.layer);
+        tv.layer = null;
+    }
+    function tvMask(el, r) {
+        var root = document.documentElement, body = document.body;
+        var behind = [];
+        for (var e = el.parentElement; e; e = e.parentElement)
+            behind.push(e);
+        // what lies behind the object without holding it (a black box
+        // under the object, ...)
+        [0.1, 0.5, 0.9].forEach(function (fx) {
+            [0.1, 0.5, 0.9].forEach(function (fy) {
+                var stack = document.elementsFromPoint(r.left + r.width * fx, r.top + r.height * fy);
+                var i = stack.indexOf(el);
+                if (i >= 0)
+                    stack.slice(i + 1).forEach(function (s) { if (behind.indexOf(s) < 0) behind.push(s); });
+            });
+        });
+        // the canvas: the background of html, or of body when html has none
+        var canvas = [root, body].filter(function (e) { return e && painted(e); });
+        if (canvas.length && body) {
+            var c = getComputedStyle(canvas[0]);
+            tv.layer = document.createElement('div');
+            tv.layer.setAttribute('style', 'position:fixed;left:0;top:0;width:100%;height:100%;pointer-events:none;' +
+                'z-index:-2147483647;background-color:' + c.backgroundColor + ';background-image:' + c.backgroundImage +
+                ';background-size:' + c.backgroundSize + ';background-position:' + c.backgroundPosition +
+                ';background-repeat:' + c.backgroundRepeat);
+            body.insertBefore(tv.layer, body.firstChild);
+            canvas.forEach(function (e) {
+                tv.roots.push([e, saveStyle(e, ['background'])]);
+                e.style.setProperty('background', 'transparent', 'important');
+            });
+            maskOut(tv.layer, r);
+        }
+        behind.forEach(function (e) {
+            if (e !== root && e !== body && painted(e))
+                maskOut(e, r);
+        });
+    }
+    function tvWindow(x, y, w, h) {
+        var vw = window.innerWidth, vh = window.innerHeight;
+        var key = [x, y, w, h, vw, vh].join(',');
+        if (key === tv.key)
+            return;
+        tv.key = key;
+        log('tv window ' + key);
+        api('POST', '/window', { x: x, y: y, width: w, height: h, page_width: vw, page_height: vh }).catch(function () {});
+    }
+    function tvFull() {
+        tvWindow(0, 0, window.innerWidth, window.innerHeight);
+    }
+    function tvUpdate() {
+        // an application video has the picture (and its own window)
+        if (active || player.active) {
+            if (tv.el)
+                tvUnmask();
+            tv.el = null;
+            tv.key = null;
+            return;
+        }
+        var el = tvObject();
+        var r = el && el.getBoundingClientRect();
+        var full = r && r.width >= window.innerWidth * 0.9 && r.height >= window.innerHeight * 0.9;
+        if (!el || full) {
+            if (tv.el)
+                tvUnmask();
+            tv.el = null;
+            tvFull();
+            return;
+        }
+        var x = Math.max(0, Math.round(r.left)), y = Math.max(0, Math.round(r.top));
+        var w = Math.round(Math.min(r.right, window.innerWidth)) - x, h = Math.round(Math.min(r.bottom, window.innerHeight)) - y;
+        var box = [x, y, w, h].join(',');
+        if (el !== tv.el || box !== tv.box) {
+            tvUnmask();
+            tvMask(el, { left: x, top: y, width: w, height: h });
+            tv.el = el;
+            tv.box = box;
+        }
+        tvWindow(x, y, w, h);
+    }
+    // object boxes have no events of their own: look twice a second
+    setInterval(tvUpdate, 500);
+
+    // leaving the page ends its playback (the browser stops it too) and
+    // gives the picture its full screen back
+    window.addEventListener('pagehide', function () {
+        if (active)
+            stopElement(active);
+        if (tv.el)
+            tvFull();
+    });
 })();

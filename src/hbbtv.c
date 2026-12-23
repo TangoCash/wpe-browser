@@ -631,6 +631,23 @@ static void add_script_file(WebKitUserContentManager *ucm, const char *dir, cons
 	g_free(path);
 }
 
+/* the inside of a JavaScript string: everything but letters and digits as
+ * \u escapes, so nothing in the text can end the string */
+static void append_js_text(GString *out, const char *text)
+{
+	char *valid = g_utf8_make_valid(text, -1);
+	glong n = 0;
+	gunichar2 *u = g_utf8_to_utf16(valid, -1, NULL, &n, NULL);
+	for (glong i = 0; u && i < n; i++) {
+		if (u[i] < 128 && g_ascii_isalnum(u[i]))
+			g_string_append_c(out, u[i]);
+		else
+			g_string_append_printf(out, "\\u%04x", u[i]);
+	}
+	g_free(u);
+	g_free(valid);
+}
+
 static WebKitUserContentManager *content(const HbbtvOptions *o, struct state *s)
 {
 	const char *dir = o->data_dir ? o->data_dir : DATADIR;
@@ -652,11 +669,14 @@ static WebKitUserContentManager *content(const HbbtvOptions *o, struct state *s)
 			       "window.HBBTV_POLYFILL_NS.preferredLanguage='%s';"
 			       "window.HBBTV_POLYFILL_DEBUG=%s;",
 			       o->lang ? o->lang : "DEU", o->debug ? "true" : "false");
-	if (o->onid >= 0 && o->tsid >= 0 && o->sid >= 0)
+	if (o->onid >= 0 && o->tsid >= 0 && o->sid >= 0) {
 		g_string_append_printf(setup,
 				       "window.HBBTV_POLYFILL_NS.currentChannel={'TYPE_TV':12,'channelType':12,"
-				       "'onid':%d,'tsid':%d,'sid':%d,'name':'','ccid':'ccid:dvb.0','dsd':''};",
+				       "'onid':%d,'tsid':%d,'sid':%d,'ccid':'ccid:dvb.0','dsd':'','name':'",
 				       o->onid, o->tsid, o->sid);
+		append_js_text(setup, o->channel ? o->channel : "");
+		g_string_append(setup, "'};");
+	}
 	add_script(ucm, setup->str, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
 	g_string_free(setup, TRUE);
 	/* XHTML elements in the XML documents of the applications, before

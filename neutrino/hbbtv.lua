@@ -85,6 +85,7 @@ local function startBrowser(ait, app)
 		.. " " .. sq(app.url)
 	if ait.onid then
 		cmd = cmd .. " --onid " .. ait.onid .. " --tsid " .. ait.tsid .. " --sid " .. ait.sid
+		if ait.channel then cmd = cmd .. " --channel " .. sq(ait.channel) end
 	end
 	-- the broadcaster's start application shows a small hint at most until RED
 	if app.id == ait.autostart then cmd = cmd .. " --red" end

@@ -75,7 +75,7 @@ page and logs the result (JSON), for debugging.
 ## Usage
 
 ```
-wpe-browser [--onid N --tsid N --sid N] [--app [ORG.]APP=URL]...
+wpe-browser [--onid N --tsid N --sid N] [--channel NAME] [--app [ORG.]APP=URL]...
             [--red] [--lang DEU] [--size 1280x720]
             [--data /usr/share/wpe-browser] [--profile /var/tuxbox/config/wpe-browser]
             [--command-fifo PATH] [--screen-file PATH] [--enable-script-debugging]
@@ -86,6 +86,9 @@ wpe-browser [--onid N --tsid N --sid N] [--app [ORG.]APP=URL]...
 `dvb://current.ait/ORG.APP` addresses are looked up in: from `createApplication()`,
 a link, or as the URL to start with. An application that ends itself
 (`destroyApplication()` without opening another, `window.close()`) quits the browser.
+
+`--channel` is the name of the service: some applications tell their channels
+apart by it.
 
 `--red` presses RED once the page has loaded: a broadcaster's start application
 shows a small hint at most until then. The neutrino plugin starts that

@@ -2,6 +2,7 @@
  *
  *   wpe-browser [options] URL
  *     --onid N --tsid N --sid N   the current service (the application's channel)
+ *     --channel NAME              its name, some applications go by that
  *     --app [ORG.]APP=URL         an application of the channel (ids hexadecimal), for
  *                                 dvb://current.ait/ORG.APP addresses; one option each
  *     --red                       press RED once the page has loaded: a broadcaster's start
@@ -259,7 +260,7 @@ static WebKitNetworkSession *session_new(void)
 static void usage(const char *name)
 {
 	fprintf(stderr,
-		"usage: %s [--onid N --tsid N --sid N] [--app [ORG.]APP=URL]... [--red] [--lang LANG] [--size WxH]\n"
+		"usage: %s [--onid N --tsid N --sid N] [--channel NAME] [--app [ORG.]APP=URL]... [--red] [--lang LANG] [--size WxH]\n"
 		"       [--data DIR] [--profile DIR]\n"
 		"       [--command-fifo PATH] [--screen-file PATH] [--enable-script-debugging] [--allow-local] URL\n",
 		name);
@@ -267,7 +268,7 @@ static void usage(const char *name)
 
 int main(int argc, char **argv)
 {
-	const char *url = NULL, *lang = "DEU";
+	const char *url = NULL, *lang = "DEU", *channel = NULL;
 	int onid = -1, tsid = -1, sid = -1;
 	unsigned width = 1280, height = 720;
 	gboolean debug = FALSE, allow_local = FALSE;
@@ -297,6 +298,8 @@ int main(int argc, char **argv)
 				tsid = atoi(v);
 			else if (!strcmp(a, "--sid"))
 				sid = atoi(v);
+			else if (!strcmp(a, "--channel"))
+				channel = v;
 			else if (!strcmp(a, "--app"))
 				apps[n_apps++] = v;
 			else if (!strcmp(a, "--lang"))
@@ -350,6 +353,7 @@ int main(int argc, char **argv)
 	start.options.onid = onid;
 	start.options.tsid = tsid;
 	start.options.sid = sid;
+	start.options.channel = channel;
 	start.options.apps = apps;
 	start.options.debug = debug;
 	start.options.view_width = view_width;

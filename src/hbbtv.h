@@ -26,6 +26,8 @@ typedef struct {
 	const char *lang;
 	/* the application's service; negative: none */
 	int onid, tsid, sid;
+	/* its name (UTF-8), some applications go by that; NULL: none */
+	const char *channel;
 	/* the polyfill's and the video script's log */
 	gboolean debug;
 	/* the width of the view's surface: wider than 1280 (Mali takes the

@@ -53,6 +53,7 @@
             player.state = 'starting';
             player.lastPosition = -1;
             player.timer = setInterval(poll, 500);
+            updateWindow();
         }, function (e) {
             if (generation === player.generation)
                 onState('error', 'player not available: ' + e.message);
@@ -554,7 +555,8 @@
     var lastWindow = '';
     function updateWindow() {
         var el = active;
-        if (!el)
+        // not before the player has the stream: it would not get the window
+        if (!el || !player.active)
             return;
         var r = el.getBoundingClientRect();
         var vw = window.innerWidth, vh = window.innerHeight;

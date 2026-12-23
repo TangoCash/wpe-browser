@@ -118,7 +118,8 @@ static int api(const struct state *s, const char *method, const char *path, cons
 	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (fd < 0)
 		return 0;
-	struct timeval tv = {5, 0};
+	/* play answers once the stream is open: seconds, for DASH and HLS */
+	struct timeval tv = {strcmp(path, "/play") ? 5 : 20, 0};
 	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 	struct sockaddr_in addr;

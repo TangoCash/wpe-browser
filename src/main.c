@@ -4,6 +4,8 @@
  *     --onid N --tsid N --sid N   the current service (the application's channel)
  *     --app [ORG.]APP=URL         an application of the channel (ids hexadecimal), for
  *                                 dvb://current.ait/ORG.APP addresses; one option each
+ *     --red                       press RED once the page has loaded: a broadcaster's start
+ *                                 application shows a small hint at most until then
  *     --lang LANG                 preferred language (ISO 639-2, default DEU)
  *     --size WxH                  the page (default 1280x720, the HbbTV size;
  *                                 the backend scales it to the display)
@@ -27,6 +29,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glib-unix.h>
+#include <linux/input.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -176,6 +179,40 @@ static struct {
 	unsigned width, height;
 } start;
 
+/* --red: a moment after the page has loaded, when it has its key handlers;
+ * once more from the start when the page leads on to another one until then,
+ * not at all when the viewer was faster with a key */
+static gboolean red;
+static guint red_id;
+
+static gboolean send_red(gpointer d)
+{
+	(void)d;
+	red_id = 0;
+	red = FALSE;
+	hbbtv_view_key(view, KEY_RED, 1);
+	hbbtv_view_key(view, KEY_RED, 0);
+	return G_SOURCE_REMOVE;
+}
+
+void browser_key_pressed(void)
+{
+	red = FALSE;
+	if (red_id)
+		g_source_remove(red_id);
+	red_id = 0;
+}
+
+static void on_loaded(WebKitWebView *v, WebKitLoadEvent e, gpointer d)
+{
+	(void)v; (void)d;
+	if (!red || (e != WEBKIT_LOAD_STARTED && e != WEBKIT_LOAD_FINISHED))
+		return;
+	if (red_id)
+		g_source_remove(red_id);
+	red_id = e == WEBKIT_LOAD_FINISHED ? g_timeout_add(1500, send_red, NULL) : 0;
+}
+
 /* the application ends itself */
 static void on_close(WebKitWebView *v, gpointer d)
 {
@@ -192,6 +229,7 @@ static void start_view(WebKitUserContentFilter *filter, void *d)
 	if (filter)
 		webkit_user_content_filter_unref(filter);
 	g_signal_connect(view, "close", G_CALLBACK(on_close), NULL);
+	g_signal_connect(view, "load-changed", G_CALLBACK(on_loaded), NULL);
 	if (!hbbtv_view_load(view, start.url))
 		browser_quit();
 }
@@ -221,7 +259,7 @@ static WebKitNetworkSession *session_new(void)
 static void usage(const char *name)
 {
 	fprintf(stderr,
-		"usage: %s [--onid N --tsid N --sid N] [--app [ORG.]APP=URL]... [--lang LANG] [--size WxH]\n"
+		"usage: %s [--onid N --tsid N --sid N] [--app [ORG.]APP=URL]... [--red] [--lang LANG] [--size WxH]\n"
 		"       [--data DIR] [--profile DIR]\n"
 		"       [--command-fifo PATH] [--screen-file PATH] [--enable-script-debugging] [--allow-local] URL\n",
 		name);
@@ -243,6 +281,8 @@ int main(int argc, char **argv)
 			debug = TRUE;
 		else if (!strcmp(a, "--allow-local"))
 			allow_local = TRUE;
+		else if (!strcmp(a, "--red"))
+			red = TRUE;
 		else if (!strcmp(a, "--help") || !strcmp(a, "-h")) {
 			usage(argv[0]);
 			return 0;
@@ -336,6 +376,7 @@ int main(int argc, char **argv)
 
 	fprintf(stderr, "quit\n");
 	input_stop();
+	browser_key_pressed(); /* no RED any more */
 	unlink(command_fifo);
 	if (view) {
 		hbbtv_view_stop_player(view);

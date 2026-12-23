@@ -76,7 +76,7 @@ page and logs the result (JSON), for debugging.
 
 ```
 wpe-browser [--onid N --tsid N --sid N] [--app [ORG.]APP=URL]...
-            [--lang DEU] [--size 1280x720]
+            [--red] [--lang DEU] [--size 1280x720]
             [--data /usr/share/wpe-browser] [--profile /var/tuxbox/config/wpe-browser]
             [--command-fifo PATH] [--screen-file PATH] [--enable-script-debugging]
             [--allow-local] URL
@@ -86,6 +86,11 @@ wpe-browser [--onid N --tsid N --sid N] [--app [ORG.]APP=URL]...
 `dvb://current.ait/ORG.APP` addresses are looked up in: from `createApplication()`,
 a link, or as the URL to start with. An application that ends itself
 (`destroyApplication()` without opening another, `window.close()`) quits the browser.
+
+`--red` presses RED once the page has loaded: a broadcaster's start application
+shows a small hint at most until then. The neutrino plugin starts that
+application (the AIT's autostart one) this way; it asks only on a channel that
+has several and none of them marked.
 
 The profile keeps cookies (`cookies.sqlite`), local storage and IndexedDB of
 the applications across starts, so logins stay; the HTTP cache is in

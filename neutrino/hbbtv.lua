@@ -76,13 +76,9 @@ local function startBrowser(ait, app)
 	if not io.open(BROWSER, "r") then
 		return showMessage("Browser " .. BROWSER .. " fehlt")
 	end
-	-- the broadcaster's start application stays invisible until red is pressed
-	local text = app.name .. "\n\n"
-	if app.id == ait.autostart then text = text .. "ROT: Anwendung einblenden\n" end
-	local h = hintbox.new{ caption = plugin_title, text = text .. "MENU: Beenden" }
+	-- until the browser has started
+	local h = hintbox.new{ caption = plugin_title, text = app.name .. " wird gestartet ...\n\nMENU: Beenden" }
 	h:paint()
-	n:GetInput(2500)
-	h:hide()
 
 	-- neutrino's screenshot asks the browser for its page on this FIFO
 	local cmd = BROWSER .. " --command-fifo /tmp/openhbbtvbrowser.cmd --screen-file /tmp/openhbbtvbrowser.screen"
@@ -90,6 +86,8 @@ local function startBrowser(ait, app)
 	if ait.onid then
 		cmd = cmd .. " --onid " .. ait.onid .. " --tsid " .. ait.tsid .. " --sid " .. ait.sid
 	end
+	-- the broadcaster's start application shows a small hint at most until RED
+	if app.id == ait.autostart then cmd = cmd .. " --red" end
 	-- all of the channel's applications: they refer to each other as
 	-- dvb://current.ait/<organisation>.<application> (hexadecimal)
 	for _, a in ipairs(ait.apps) do
@@ -120,6 +118,7 @@ local function startBrowser(ait, app)
 		if state == "grabbed" or (state == "gone" and i > 20) then break end
 	end
 	drainInput()
+	h:hide()
 end
 
 local appMenu
@@ -142,11 +141,14 @@ local function main()
 	if not ait or #ait.apps == 0 then
 		return showMessage("Kein HbbTV-Angebot auf " .. ((ait and ait.channel) or "diesem Sender"))
 	end
+	-- the channel's start application, as a TV set does on RED
+	for _, app in ipairs(ait.apps) do
+		if app.id == ait.autostart then return startBrowser(ait, app) end
+	end
 	if #ait.apps == 1 then
 		return startBrowser(ait, ait.apps[1])
 	end
-	-- several applications: the autostart one first
-	table.sort(ait.apps, function(a, b) return (a.id == ait.autostart) and b.id ~= ait.autostart end)
+	-- several and none of them marked
 	appMenu = menu.new{ name = plugin_title .. " - " .. (ait.channel or ""), has_shadow = true }
 	for i, app in ipairs(ait.apps) do
 		appMenu:addItem{ type = "forwarder", name = app.name, action = "start_app", id = app.id,

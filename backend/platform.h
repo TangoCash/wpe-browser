@@ -37,7 +37,7 @@ struct platform {
 
 	/* whether WebKit may compose the layers with Skia on this GL; see
 	 * wpe_stb_skia_composition() */
-	int skia_composition;
+	int (*skia_composition)(void);
 };
 
 extern const struct platform platform_nxpl, platform_v3d, platform_mali;

@@ -1,11 +1,12 @@
 /* wpebackend-stb: the platform of the box, chosen at run time.
  *
  * The drivers differ by box family: the Broadcom Nexus boxes have nxpl
- * (libnxpl, libnexus), the Broadcom boxes with the v3dplatform layer
- * libv3dplatform, the HiSilicon boxes the fbdev EGL of libMali. WebKit
- * itself is the same on all of them (libepoxy opens libEGL.so.1 and
- * libGLESv2.so.2, which the image links to its driver). The backend links
- * none of the drivers: the first platform whose library is there wins. */
+ * (libnxpl, with libnexus or, on the Vu+, libdvb_client), the Broadcom
+ * boxes with the v3dplatform layer libv3dplatform, the HiSilicon boxes the
+ * fbdev EGL of libMali. WebKit itself is the same on all of them (libepoxy
+ * opens libEGL.so.1 and libGLESv2.so.2, which the image links to its
+ * driver). The backend links none of the drivers: the first platform whose
+ * library is there wins. */
 #include "platform.h"
 
 #include <dlfcn.h>

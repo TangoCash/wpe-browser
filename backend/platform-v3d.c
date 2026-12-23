@@ -89,6 +89,12 @@ static void views_closed(void)
 	fb_clear();
 }
 
+/* the same GPU as the nxpl boxes (GLES 3), where Skia composes fine */
+static int skia_composition(void)
+{
+	return 1;
+}
+
 const struct platform platform_v3d = {
 	.name = "v3d",
 	.probe = probe,
@@ -99,6 +105,5 @@ const struct platform platform_v3d = {
 	.window_destroy = window_destroy,
 	/* the same v3d driver as with nxpl: eglSwapBuffers waits for the display */
 	.frame_interval = 0,
-	/* the same GPU as the nxpl boxes (GLES 3), where Skia composes fine */
-	.skia_composition = 1,
+	.skia_composition = skia_composition,
 };

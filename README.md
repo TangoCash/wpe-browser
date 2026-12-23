@@ -13,7 +13,7 @@ Edision OS mio 4K) and HiSilicon (Mali-450, e.g. hd60, hd61) boxes.
 
 | Path | What |
 |------|------|
-| `backend/` | `libWPEBackend-stb.so`, a libwpe backend: WebKit renders with EGL straight into a native window of the box's GL driver. One build serves all boxes: the driver libraries are opened at run time (no link to any), and the platform is the first whose driver is there (`WPE_STB_PLATFORM=nxpl|v3d|mali` or the build's `PLATFORM=` fixes it). nxpl: an NXPL window on the Broadcom graphics plane, scaled to the display; each window takes the first free nxpl client ID, so several views or browsers can be on the display at once, a later one above. v3d: a V3D window of the v3dplatform layer (Broadcom drivers without Nexus, e.g. Edision), which renders into `/dev/fb0` as Mali does: as large as the framebuffer, unscaled (one view at a time). mali: an fbdev window on `/dev/fb0` (Mali-450, GLES 2.0), as large as the framebuffer (one view at a time). |
+| `backend/` | `libWPEBackend-stb.so`, a libwpe backend: WebKit renders with EGL straight into a native window of the box's GL driver. One build serves all boxes: the driver libraries are opened at run time (no link to any), and the platform is the first whose driver is there (`WPE_STB_PLATFORM=nxpl|v3d|mali` or the build's `PLATFORM=` fixes it). nxpl: an NXPL window on the Broadcom graphics plane, scaled to the display; each window takes the first free nxpl client ID, so several views or browsers can be on the display at once, a later one above; on the Vu+, whose driver has no `libnexus`, it joins the Nexus server with `NxClient_Join` of `libdvb_client`, and TextureMapper composes instead of Skia (`WPE_STB_SKIA=1` tries Skia, `0` does without it on any box). v3d: a V3D window of the v3dplatform layer (Broadcom drivers without Nexus, e.g. Edision), which renders into `/dev/fb0` as Mali does: as large as the framebuffer, unscaled (one view at a time). mali: an fbdev window on `/dev/fb0` (Mali-450, GLES 2.0), as large as the framebuffer (one view at a time). |
 | `src/hbbtv.c` | `libwpe-hbbtv.a` (`<wpe-hbbtv/hbbtv.h>`): what makes a web view an HbbTV one - the scripts, the XHTML type, the keys, the player bridge, the content filter - for other WPE browsers too (an HbbTV view next to their own). |
 | `src/` (the rest) | `wpe-browser`: options, the remote control, screenshots. |
 | `js/hbbtv_polyfill.js` | The HbbTV/OIPF API (application manager, keysets, video/broadcast and A/V control objects), from [openhbbtvbrowser](https://github.com/oe-alliance/openhbbtvbrowser) (MIT, `js/LICENSE.openhbbtvbrowser`); changed: no dash.js player when the receiver plays the video, and dash.js (1.7 MB of the 2.2 MB bundle, run at the start of every document) left out by `js/strip-dashjs.py`: WebKit has no media backend here. |
@@ -94,7 +94,8 @@ rendering, should a GL driver not cope.
 
 Needs WPE WebKit 2.54 with the legacy API (`-DENABLE_WPE_LEGACY_API=ON`), libwpe,
 GLib and EGL headers. The box's driver is only needed at run time (Broadcom:
-`libv3ddriver`, `libnexus` and `libnxpl`, or `libv3dplatform`; HiSilicon:
+`libv3ddriver`, `libnxpl` and `libnexus` (Vu+: `libdvb_client`), or
+`libv3dplatform`; HiSilicon:
 `libMali`), and `libEGL.so.1` and `libGLESv2.so.2` linked to it, which
 WebKit's libepoxy opens.
 

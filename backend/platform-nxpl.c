@@ -30,23 +30,42 @@ static void (*NXPL_RegisterNexusDisplayPlatform)(NXPL_PlatformHandle *handle, vo
 static void (*NXPL_GetDefaultNativeWindowInfoEXT)(NXPL_NativeWindowInfoEXT *info);
 static void *(*NXPL_CreateNativeWindowEXT)(const NXPL_NativeWindowInfoEXT *info);
 static void (*NXPL_DestroyNativeWindow)(void *nativeWin);
-static int (*NEXUS_Platform_AuthenticatedJoin)(const void *settings);
+/* how the process joins the Nexus server of the box's driver; the Vu+ boxes
+ * have no libnexus, but libdvb_client, whose NxClient_* functions their
+ * libnxpl calls: these need the connection NxClient_Join makes (as
+ * oe-alliance's bcm_nxpl_ctx.c for RetroArch) */
+static const struct {
+	const char *lib, *join;
+} servers[] = {
+	{"libnexus.so", "NEXUS_Platform_AuthenticatedJoin"},
+	{"libdvb_client.so", "NxClient_Join"},
+};
+static int (*join)(const void *settings);
+static const char *join_name;
+static int nxclient;
 
 /* the GL driver first: libnxpl takes its BEGL_* functions from it */
 static int probe(void)
 {
-	void *nexus, *lib;
+	void *nexus = NULL, *lib;
+	unsigned i;
 
-	if (!platform_load("libv3ddriver.so") || !(nexus = platform_load("libnexus.so")) ||
-	    !(lib = platform_load("libnxpl.so")))
+	if (!platform_load("libv3ddriver.so"))
 		return 0;
+	for (i = 0; i < sizeof(servers) / sizeof(servers[0]); i++)
+		if ((nexus = platform_load(servers[i].lib)))
+			break;
+	if (!nexus || !(lib = platform_load("libnxpl.so")))
+		return 0;
+	nxclient = i;
+	join_name = servers[i].join;
 	NXPL_RegisterNexusDisplayPlatform = platform_sym(lib, "NXPL_RegisterNexusDisplayPlatform");
 	NXPL_GetDefaultNativeWindowInfoEXT = platform_sym(lib, "NXPL_GetDefaultNativeWindowInfoEXT");
 	NXPL_CreateNativeWindowEXT = platform_sym(lib, "NXPL_CreateNativeWindowEXT");
 	NXPL_DestroyNativeWindow = platform_sym(lib, "NXPL_DestroyNativeWindow");
-	NEXUS_Platform_AuthenticatedJoin = platform_sym(nexus, "NEXUS_Platform_AuthenticatedJoin");
+	join = platform_sym(nexus, join_name);
 	return NXPL_RegisterNexusDisplayPlatform && NXPL_GetDefaultNativeWindowInfoEXT && NXPL_CreateNativeWindowEXT &&
-	       NXPL_DestroyNativeWindow && NEXUS_Platform_AuthenticatedJoin;
+	       NXPL_DestroyNativeWindow && join;
 }
 
 static void view_size(uint32_t *width, uint32_t *height)
@@ -63,9 +82,9 @@ static void init(void)
 		return;
 	/* the web process joins the Nexus server of the box's driver as a
 	   client; without it, nxpl has no display to register with */
-	int rc = NEXUS_Platform_AuthenticatedJoin(NULL);
+	int rc = join(NULL);
 	if (rc)
-		fprintf(stderr, "wpebackend-stb: NEXUS_Platform_AuthenticatedJoin failed (%d)\n", rc);
+		fprintf(stderr, "wpebackend-stb: %s failed (%d)\n", join_name, rc);
 	NXPL_RegisterNexusDisplayPlatform(&nxpl, NULL);
 	fprintf(stderr, "wpebackend-stb: nxpl display platform %p\n", nxpl);
 }
@@ -106,6 +125,14 @@ static void views_closed(void)
 {
 }
 
+/* hd5x: Skia composes fine. The only setup known to run on a Vu+ (older
+ * driver) composes with TextureMapper; whether Skia works there too is open
+ * (WPE_STB_SKIA=1 tries it) */
+static int skia_composition(void)
+{
+	return !nxclient;
+}
+
 const struct platform platform_nxpl = {
 	.name = "nxpl",
 	.probe = probe,
@@ -116,5 +143,5 @@ const struct platform platform_nxpl = {
 	.window_destroy = window_destroy,
 	/* nxpl waits for the display in eglSwapBuffers */
 	.frame_interval = 0,
-	.skia_composition = 1,
+	.skia_composition = skia_composition,
 };

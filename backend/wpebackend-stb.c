@@ -109,7 +109,11 @@ __attribute__((visibility("default"))) void wpe_stb_view_size(uint32_t *width, u
 
 __attribute__((visibility("default"))) int wpe_stb_skia_composition(void)
 {
-	return platform_get()->skia_composition;
+	/* WPE_STB_SKIA=0 or 1 overrides the platform, to compare on a box */
+	const char *env = getenv("WPE_STB_SKIA");
+	if (env && (*env == '0' || *env == '1'))
+		return *env == '1';
+	return platform_get()->skia_composition();
 }
 
 __attribute__((visibility("default"))) struct wpe_view_backend *wpe_stb_view_backend_create(uint32_t width, uint32_t height)

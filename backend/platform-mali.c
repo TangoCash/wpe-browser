@@ -64,6 +64,11 @@ static void window_destroy(void *window)
 	free(window);
 }
 
+static int skia_composition(void)
+{
+	return 0;
+}
+
 const struct platform platform_mali = {
 	.name = "mali",
 	.probe = probe,
@@ -74,5 +79,5 @@ const struct platform platform_mali = {
 	.window_destroy = window_destroy,
 	/* the fbdev driver does not wait for the display in eglSwapBuffers */
 	.frame_interval = 16,
-	.skia_composition = 0,
+	.skia_composition = skia_composition,
 };

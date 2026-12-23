@@ -18,6 +18,7 @@ Edision OS mio 4K) and HiSilicon (Mali-450, e.g. hd60, hd61) boxes.
 | `src/` (the rest) | `wpe-browser`: options, the remote control, screenshots. |
 | `js/hbbtv_polyfill.js` | The HbbTV/OIPF API (application manager, keysets, video/broadcast and A/V control objects), from [openhbbtvbrowser](https://github.com/oe-alliance/openhbbtvbrowser) (MIT, `js/LICENSE.openhbbtvbrowser`); changed: no dash.js player when the receiver plays the video, and dash.js (1.7 MB of the 2.2 MB bundle, run at the start of every document) left out by `js/strip-dashjs.py`: WebKit has no media backend here. |
 | `js/xmlhttprequest_quirks.js` | URL fixes of some applications, from openhbbtvbrowser. |
+| `js/hbbtv_dash.js` | A stand-in for dash.js: applications that bring their own would need Media Source Extensions, which WebKit does not have here; the manifest goes to the receiver's player instead. |
 | `js/hbbtv_xhtml.js` | Applications come as `application/vnd.hbbtv.xhtml+xml`; the browser shows that type as XML, and this script makes `createElement()` create XHTML elements there. |
 | `js/hbbtv_nativevideo.js` | `<video>`/`<audio>` on the receiver's player, see below. |
 | `neutrino/` | `hbbtv.lua`: the neutrino plugin that starts the browser with the application of the channel's AIT. |

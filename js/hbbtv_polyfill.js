@@ -965,6 +965,10 @@ function init() {
 
     window.HBBTV_POLYFILL_DEBUG && console.log("hbbtv-polyfill: loaded");
 }
+// the key codes (KeyEvent.VK_*, VK_*) at once: applications read them while
+// their scripts load and take codes of their own without them
+Object(_keyevent_init_js__WEBPACK_IMPORTED_MODULE_0__["keyEventInit"])();
+
 if (!document.body) {
     document.addEventListener("DOMContentLoaded", init);
 } else {

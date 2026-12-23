@@ -23,8 +23,8 @@ struct wpe_view_backend *wpe_stb_view_backend_create(uint32_t width, uint32_t he
  * the framebuffer's), in place. */
 void wpe_stb_view_size(uint32_t *width, uint32_t *height);
 
-/* Whether WebKit may compose the layers with Skia on this box's GL. 0 (Mali:
- * GLES 2.0, where Skia has no GPU context): the browser turns off WebKit's
+/* Whether WebKit may compose the layers with Skia on this box's GL. 0 (Mali,
+ * where an unpatched Skia has no GPU context): the browser turns off WebKit's
  * feature "UseSkiaForComposition" in the settings of each web view, so that
  * TextureMapper composes, or the web process dies at its first frame. 0 on
  * the Vu+ too, whose older driver is not known to work with Skia;

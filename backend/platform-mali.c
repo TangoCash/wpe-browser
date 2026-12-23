@@ -22,11 +22,12 @@ static int probe(void)
 	return platform_load("libMali.so") != NULL;
 }
 
-/* The Mali-450 has GLES 2.0 only: Skia's GPU backend (Ganesh) gives no
- * context on it (GrDirectContexts::MakeGL() fails), WebKit then paints on the
- * CPU, but its Skia composition dereferences the missing context
- * (ThreadedCompositor, WPE WebKit 2.54) and the web process dies. WebKit's
- * TextureMapper composes with GLES 2.0 (skia_composition 0). */
+/* The driver's eglGetProcAddress() does not know glGetFloatv, which Skia
+ * (WPE WebKit 2.54) asks it for: without a patch that takes the function from
+ * libGLESv2 (README.md) GrDirectContexts::MakeGL() fails and WebKit paints on
+ * the CPU. Its Skia composition would dereference the missing context then
+ * (ThreadedCompositor), and the web process die: TextureMapper composes, with
+ * and without the patch (skia_composition 0). */
 
 static void view_size(uint32_t *width, uint32_t *height)
 {

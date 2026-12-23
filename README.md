@@ -105,6 +105,12 @@ size; a larger one zooms the page (viewport included), so that it still
 measures 1280 wide. `WEBKIT_SKIA_ENABLE_CPU_RENDERING=1` switches WebKit to CPU
 rendering, should a GL driver not cope.
 
+On the Mali-450 WebKit paints with the GPU only with a small patch to its Skia:
+the driver's `eglGetProcAddress()` does not know `glGetFloatv`, so the function has
+to be in the list of core functions (`GR_GL_CORE_FUNCTIONS_EACH` in
+`Source/ThirdParty/skia/src/gpu/ganesh/gl/GrGLCoreFunctions.h`: `M(glGetFloatv) \`).
+Without it WebKit paints on the CPU, less than half as fast.
+
 ## Building
 
 Needs WPE WebKit 2.54 with the legacy API (`-DENABLE_WPE_LEGACY_API=ON`), libwpe,

@@ -90,6 +90,11 @@ local function startBrowser(ait, app)
 	if ait.onid then
 		cmd = cmd .. " --onid " .. ait.onid .. " --tsid " .. ait.tsid .. " --sid " .. ait.sid
 	end
+	-- all of the channel's applications: they refer to each other as
+	-- dvb://current.ait/<organisation>.<application> (hexadecimal)
+	for _, a in ipairs(ait.apps) do
+		cmd = cmd .. " --app " .. sq(string.format("%x=%s", tonumber(a.id), a.url))
+	end
 	print("[hbbtv] " .. cmd)
 	-- the browser drives the media of its pages through neutrino's API: a
 	-- token good for that only, for as long as a web session (not logged)

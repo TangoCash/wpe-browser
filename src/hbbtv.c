@@ -16,6 +16,13 @@
  * act on the release, to tell long presses. OK also clicks the focused
  * element. BACK goes to the application first, then to the history; with
  * neither, a hint shows how to quit.
+ *
+ * The application: createApplication() and destroyApplication() of the
+ * polyfill and window.close() come as "open URL" and "exit" to the message
+ * handler "hbbtvApp". An application hands over to another with the first
+ * and then calls the second: that ends HbbTV (the view's signal "close")
+ * only when no other page is being loaded. dvb://current.ait/ addresses are
+ * looked up in HbbtvOptions.apps, for links and scripts of a page too.
  */
 #include "hbbtv.h"
 
@@ -25,6 +32,7 @@
 #include <linux/input.h>
 #include <netinet/in.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -46,6 +54,8 @@ struct state {
 	const void *playpause_down;
 	int gone; /* web process deaths since gone_since (monotonic, us) */
 	gint64 gone_since;
+	char **apps; /* HbbtvOptions.apps */
+	gboolean loading; /* a page is on its way, not shown yet */
 };
 
 void hbbtv_settings_for_box(WebKitSettings *settings)
@@ -72,6 +82,7 @@ static void state_clear(gpointer p)
 	struct state *s = p;
 	g_free(s->api_path);
 	g_free(s->api_token);
+	g_strfreev(s->apps);
 }
 
 static void state_unref(gpointer p)
@@ -392,18 +403,98 @@ gboolean hbbtv_view_key(WebKitWebView *v, unsigned short code, int value)
 
 /* ---- the page ------------------------------------------------------------- */
 
-/* the polyfill's channel to the browser is the document title */
-static void on_title(GObject *o, GParamSpec *p, gpointer d)
+#define CURRENT_AIT "dvb://current.ait/"
+
+/* The address of dvb://current.ait/<organisation>.<application>[?...][#...]
+ * (ids hexadecimal, ETSI TS 102 796 / TS 102 809): the application's from
+ * the AIT, with the query and fragment added; NULL: not signalled. */
+static char *app_uri(const struct state *s, const char *uri)
 {
-	(void)p; (void)d;
-	WebKitWebView *v = WEBKIT_WEB_VIEW(o);
-	const char *title = webkit_web_view_get_title(v);
-	if (!title || !g_str_has_prefix(title, "createApplication:"))
-		return;
-	const char *uri = title + strlen("createApplication:");
-	fprintf(stderr, "createApplication %s\n", uri);
-	webkit_web_view_load_uri(v, uri);
+	char *end;
+	unsigned long org = strtoul(uri + strlen(CURRENT_AIT), &end, 16);
+	if (*end != '.')
+		return NULL;
+	const char *number = end + 1;
+	unsigned long id = strtoul(number, &end, 16);
+	if (end == number || (*end && *end != '?' && *end != '#'))
+		return NULL;
+	const char *rest = end;
+
+	const char *url = NULL;
+	for (char **a = s->apps; a && *a && !url; a++) {
+		char *e;
+		unsigned long n = strtoul(*a, &e, 16);
+		/* without the organisation the application's id has to do */
+		gboolean match = TRUE;
+		if (*e == '.') {
+			match = n == org;
+			n = strtoul(e + 1, &e, 16);
+		}
+		if (*e == '=' && match && n == id)
+			url = e + 1;
+	}
+	if (!url)
+		return NULL;
+	if (!*rest)
+		return g_strdup(url);
+	/* the query goes before a fragment of the application's own address */
+	size_t base = strcspn(url, "#"), query = strcspn(rest, "#");
+	GString *r = g_string_new_len(url, base);
+	if (query) {
+		g_string_append_c(r, memchr(url, '?', base) ? '&' : '?');
+		g_string_append_len(r, rest + 1, query - 1);
+	}
+	g_string_append(r, rest[query] ? rest + query : url + base);
+	return g_string_free(r, FALSE);
 }
+
+gboolean hbbtv_view_load(WebKitWebView *v, const char *uri)
+{
+	struct state *s = state_of(v);
+	char *app = NULL;
+	if (g_ascii_strncasecmp(uri, CURRENT_AIT, strlen(CURRENT_AIT)) == 0) {
+		app = app_uri(s, uri);
+		if (!app) {
+			fprintf(stderr, "%s: not an application of the channel\n", uri);
+			return FALSE;
+		}
+		fprintf(stderr, "%s is %s\n", uri, app);
+		uri = app;
+	}
+	s->loading = TRUE;
+	webkit_web_view_load_uri(v, uri);
+	g_free(app);
+	return TRUE;
+}
+
+static gboolean emit_close(gpointer d)
+{
+	WebKitWebView *v = d;
+	if (!state_of(v)->loading) {
+		fprintf(stderr, "the application ends\n");
+		g_signal_emit_by_name(v, "close");
+	}
+	return G_SOURCE_REMOVE;
+}
+
+static void on_app_message(WebKitUserContentManager *m, JSCValue *value, gpointer d)
+{
+	(void)m;
+	WebKitWebView *v = d;
+	char *t = jsc_value_to_string(value);
+	if (g_str_has_prefix(t, "open ")) {
+		fprintf(stderr, "createApplication %s\n", t + 5);
+		hbbtv_view_load(v, t + 5);
+	} else if (!strcmp(t, "exit")) {
+		/* from the main loop: the caller may drop the view then */
+		g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, emit_close, g_object_ref(v), g_object_unref);
+	}
+	g_free(t);
+}
+
+/* WebKit closes only windows a script opened */
+static const char kCloseJs[] =
+	"window.close=function(){webkit.messageHandlers.hbbtvApp.postMessage('exit')};";
 
 static const char kLoadedJs[] =
 	"document.body&&document.body.style.setProperty('overflow','hidden');"
@@ -413,6 +504,7 @@ static const char kLoadedJs[] =
 static void on_load_changed(WebKitWebView *v, WebKitLoadEvent e, gpointer d)
 {
 	(void)d;
+	state_of(v)->loading = e == WEBKIT_LOAD_STARTED || e == WEBKIT_LOAD_REDIRECTED;
 	if (e == WEBKIT_LOAD_STARTED) {
 		/* a new page: what the last one played stops */
 		hbbtv_view_stop_player(v);
@@ -424,7 +516,10 @@ static void on_load_changed(WebKitWebView *v, WebKitLoadEvent e, gpointer d)
 
 static gboolean on_load_failed(WebKitWebView *v, WebKitLoadEvent e, const char *uri, GError *err, gpointer d)
 {
-	(void)v; (void)e; (void)d;
+	(void)e; (void)d;
+	/* cancelled: by the next page, which is on its way */
+	if (!g_error_matches(err, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED))
+		state_of(v)->loading = FALSE;
 	fprintf(stderr, "load %s failed: %s\n", uri, err ? err->message : "?");
 	return FALSE;
 }
@@ -458,7 +553,20 @@ static void on_process_gone(WebKitWebView *v, WebKitWebProcessTerminationReason 
  * types are shown as XML documents (their XHTML elements are HTML ones) */
 static gboolean on_decide_policy(WebKitWebView *v, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type, gpointer d)
 {
-	(void)v; (void)d;
+	(void)d;
+	if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) {
+		/* a link or script to another application of the channel */
+		WebKitNavigationAction *a =
+			webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
+		const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(a));
+		if (!uri || !g_str_has_prefix(uri, CURRENT_AIT))
+			return FALSE;
+		char *app = g_strdup(uri);
+		webkit_policy_decision_ignore(decision);
+		hbbtv_view_load(v, app);
+		g_free(app);
+		return TRUE;
+	}
 	if (type != WEBKIT_POLICY_DECISION_TYPE_RESPONSE)
 		return FALSE;
 	WebKitResponsePolicyDecision *rd = WEBKIT_RESPONSE_POLICY_DECISION(decision);
@@ -477,7 +585,7 @@ static WebKitWebView *on_create(WebKitWebView *v, WebKitNavigationAction *a, gpo
 	(void)d;
 	WebKitURIRequest *req = webkit_navigation_action_get_request(a);
 	if (req)
-		webkit_web_view_load_uri(v, webkit_uri_request_get_uri(req));
+		hbbtv_view_load(v, webkit_uri_request_get_uri(req));
 	return NULL;
 }
 
@@ -532,8 +640,10 @@ static WebKitUserContentManager *content(const HbbtvOptions *o, struct state *s)
 	webkit_user_content_manager_register_script_message_handler_with_reply(ucm, "hbbtvPlayer", NULL);
 	g_signal_connect_data(ucm, "script-message-with-reply-received::hbbtvPlayer", G_CALLBACK(on_player_message),
 			      g_atomic_rc_box_acquire(s), (GClosureNotify)(void (*)(void))state_unref, 0);
+	webkit_user_content_manager_register_script_message_handler(ucm, "hbbtvApp", NULL);
 	if (o->filter)
 		webkit_user_content_manager_add_filter(ucm, o->filter);
+	add_script(ucm, kCloseJs, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME);
 	add_script(ucm, kConsoleJs, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
 	/* what the polyfill reads: the channel, the language, its log */
 	GString *setup = g_string_new(NULL);
@@ -571,6 +681,7 @@ WebKitWebView *hbbtv_view_new(WebKitWebViewBackend *backend, WebKitWebView *rela
 	s->api_path = g_strdup(o->api_path ? o->api_path : "");
 	s->api_token = g_strdup(o->api_token);
 	s->pause_next = TRUE;
+	s->apps = g_strdupv((char **)o->apps);
 
 	WebKitSettings *settings = webkit_settings_new_with_settings(
 		"enable-write-console-messages-to-stdout", FALSE,
@@ -601,6 +712,7 @@ WebKitWebView *hbbtv_view_new(WebKitWebViewBackend *backend, WebKitWebView *rela
 		if (own)
 			g_object_unref(own);
 	}
+	g_signal_connect_object(ucm, "script-message-received::hbbtvApp", G_CALLBACK(on_app_message), v, 0);
 	g_object_unref(settings);
 	g_object_unref(ucm);
 	g_object_set_data_full(G_OBJECT(v), "wpe-hbbtv", s, state_unref);
@@ -613,7 +725,6 @@ WebKitWebView *hbbtv_view_new(WebKitWebViewBackend *backend, WebKitWebView *rela
 		webkit_web_view_set_zoom_level(v, o->view_width / 1280.0);
 		fprintf(stderr, "page width %u, zoom %.2f\n", o->view_width, o->view_width / 1280.0);
 	}
-	g_signal_connect(v, "notify::title", G_CALLBACK(on_title), NULL);
 	g_signal_connect(v, "load-changed", G_CALLBACK(on_load_changed), NULL);
 	g_signal_connect(v, "load-failed", G_CALLBACK(on_load_failed), NULL);
 	g_signal_connect(v, "web-process-terminated", G_CALLBACK(on_process_gone), NULL);

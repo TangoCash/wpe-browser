@@ -742,34 +742,22 @@ const hbbtvFn = function () {
     Application.prototype.createApplication = function (uri, createChild) {
         window.HBBTV_POLYFILL_DEBUG && console.log('hbbtv-polyfill: createApplication: ' + uri);
 
-        var newLocation = uri;
-
-        if (uri.startsWith("dvb://current.ait")) {
-            var app;
-
-            app = /dvb:\/\/current\.ait\/(.*)\.(.*)([\?#].*)/.exec(uri);
-            if (app == undefined) {
-                app = /dvb:\/\/current\.ait\/(.*)\.(.*)/.exec(uri);
-            }
-
-            if (app) {
-                let appid = ('0' + app[2].toLocaleUpperCase()).slice(-2);
-                let newurl = window._HBBTV_APPURL_.get(appid);
-
-                if (newurl) {
-                    newLocation = newurl + (app[3] ? app[3] : "");
-                }
-            }
+        // the browser opens it, also dvb://current.ait/<organisation>.<application>
+        // (an application of the channel, src/hbbtv.c)
+        try {
+            window.webkit.messageHandlers.hbbtvApp.postMessage('open ' + new URL(uri, document.baseURI).href);
+        } catch (e) {
+            console.error('createApplication ' + uri + ': ' + e.message);
+            return null;
         }
-
-        window.HBBTV_POLYFILL_DEBUG && console.log('hbbtv-polyfill: createApplication: ' + uri + " -> " + newLocation);
-
-        window.signalopenhbbtvbrowser("createApplication:" + newLocation);
+        return this;
     };
 
     Application.prototype.destroyApplication = function () {
         delete this._applicationUrl;
-        window.location.reload();
+        // the browser quits, unless another application is on its way
+        // (createApplication() before this)
+        window.webkit.messageHandlers.hbbtvApp.postMessage('exit');
     };
 
     window.Application = Application;

@@ -2,6 +2,8 @@
  *
  *   wpe-browser [options] URL
  *     --onid N --tsid N --sid N   the current service (the application's channel)
+ *     --app [ORG.]APP=URL         an application of the channel (ids hexadecimal), for
+ *                                 dvb://current.ait/ORG.APP addresses; one option each
  *     --lang LANG                 preferred language (ISO 639-2, default DEU)
  *     --size WxH                  the page (default 1280x720, the HbbTV size;
  *                                 the backend scales it to the display)
@@ -174,6 +176,13 @@ static struct {
 	unsigned width, height;
 } start;
 
+/* the application ends itself */
+static void on_close(WebKitWebView *v, gpointer d)
+{
+	(void)v; (void)d;
+	browser_quit();
+}
+
 static void start_view(WebKitUserContentFilter *filter, void *d)
 {
 	(void)d;
@@ -182,7 +191,9 @@ static void start_view(WebKitUserContentFilter *filter, void *d)
 	view = hbbtv_view_new(backend, NULL, session, &start.options);
 	if (filter)
 		webkit_user_content_filter_unref(filter);
-	webkit_web_view_load_uri(view, start.url);
+	g_signal_connect(view, "close", G_CALLBACK(on_close), NULL);
+	if (!hbbtv_view_load(view, start.url))
+		browser_quit();
 }
 
 /* ---- the profile ----------------------------------------------------- */
@@ -210,7 +221,8 @@ static WebKitNetworkSession *session_new(void)
 static void usage(const char *name)
 {
 	fprintf(stderr,
-		"usage: %s [--onid N --tsid N --sid N] [--lang LANG] [--size WxH] [--data DIR] [--profile DIR]\n"
+		"usage: %s [--onid N --tsid N --sid N] [--app [ORG.]APP=URL]... [--lang LANG] [--size WxH]\n"
+		"       [--data DIR] [--profile DIR]\n"
 		"       [--command-fifo PATH] [--screen-file PATH] [--enable-script-debugging] [--allow-local] URL\n",
 		name);
 }
@@ -221,6 +233,8 @@ int main(int argc, char **argv)
 	int onid = -1, tsid = -1, sid = -1;
 	unsigned width = 1280, height = 720;
 	gboolean debug = FALSE, allow_local = FALSE;
+	const char **apps = g_new0(const char *, argc);
+	int n_apps = 0;
 
 	for (int i = 1; i < argc; i++) {
 		const char *a = argv[i];
@@ -243,6 +257,8 @@ int main(int argc, char **argv)
 				tsid = atoi(v);
 			else if (!strcmp(a, "--sid"))
 				sid = atoi(v);
+			else if (!strcmp(a, "--app"))
+				apps[n_apps++] = v;
 			else if (!strcmp(a, "--lang"))
 				lang = v;
 			else if (!strcmp(a, "--size"))
@@ -294,6 +310,7 @@ int main(int argc, char **argv)
 	start.options.onid = onid;
 	start.options.tsid = tsid;
 	start.options.sid = sid;
+	start.options.apps = apps;
 	start.options.debug = debug;
 	start.options.view_width = view_width;
 	/* neutrino's API; the token from whoever started the browser */
@@ -325,5 +342,6 @@ int main(int argc, char **argv)
 		g_object_unref(view);
 	}
 	g_object_unref(session);
+	g_free(apps);
 	return 0;
 }

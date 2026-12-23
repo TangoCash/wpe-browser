@@ -39,14 +39,24 @@ typedef struct {
 	const char *api_token;
 	/* added to the view's content filters (hbbtv_filter_new) */
 	WebKitUserContentFilter *filter;
+	/* the applications the channel signals (AIT), for addresses like
+	   dvb://current.ait/<organisation>.<application>: NULL-terminated,
+	   each "[ORGANISATION.]APPLICATION=URL", the ids hexadecimal as there;
+	   NULL: none */
+	const char *const *apps;
 } HbbtvOptions;
 
 /* A web view for HbbTV applications on backend. related: a view whose web
  * process and network session it shares, else NULL and session (NULL:
  * an ephemeral one). Transparent, the video plane below it. Its signal
- * "close" (window.close() of the page) is the caller's. */
+ * "close" is the caller's: the application ends (destroyApplication()
+ * without another one opened, window.close()). */
 WebKitWebView *hbbtv_view_new(WebKitWebViewBackend *backend, WebKitWebView *related, WebKitNetworkSession *session,
 			      const HbbtvOptions *options);
+
+/* Loads uri, which may be a dvb://current.ait/ one (HbbtvOptions.apps).
+ * FALSE: the channel has no such application, nothing is loaded. */
+gboolean hbbtv_view_load(WebKitWebView *view, const char *uri);
 
 /* A key of linux/input.h to the page (value 1 pressed, 2 repeated, 0
  * released) as keydown/keyup with its HbbTV key code; OK also clicks.

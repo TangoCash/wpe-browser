@@ -75,11 +75,17 @@ page and logs the result (JSON), for debugging.
 ## Usage
 
 ```
-wpe-browser [--onid N --tsid N --sid N] [--lang DEU] [--size 1280x720]
+wpe-browser [--onid N --tsid N --sid N] [--app [ORG.]APP=URL]...
+            [--lang DEU] [--size 1280x720]
             [--data /usr/share/wpe-browser] [--profile /var/tuxbox/config/wpe-browser]
             [--command-fifo PATH] [--screen-file PATH] [--enable-script-debugging]
             [--allow-local] URL
 ```
+
+`--app`, once for each application the channel signals (ids hexadecimal), is what
+`dvb://current.ait/ORG.APP` addresses are looked up in: from `createApplication()`,
+a link, or as the URL to start with. An application that ends itself
+(`destroyApplication()` without opening another, `window.close()`) quits the browser.
 
 The profile keeps cookies (`cookies.sqlite`), local storage and IndexedDB of
 the applications across starts, so logins stay; the HTTP cache is in

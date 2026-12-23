@@ -928,7 +928,8 @@ function init() {
             window.HBBTV_POLYFILL_DEBUG && console.log('XMLHttpRequest: url ' + url + ', load: ' + this.responseText);
         });
 
-        return cefOldXHROpen.call(this, method, url, async, user, password);
+        // left out means asynchronous, but undefined would be synchronous
+        return cefOldXHROpen.call(this, method, url, arguments.length < 3 ? true : async, user, password);
     }
 
     // global helper namespace to simplify testing

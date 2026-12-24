@@ -26,8 +26,7 @@ void wpe_stb_view_size(uint32_t *width, uint32_t *height);
 /* Whether WebKit may compose the layers with Skia on this box's GL. 0 (Mali,
  * where an unpatched Skia has no GPU context): the browser turns off WebKit's
  * feature "UseSkiaForComposition" in the settings of each web view, so that
- * TextureMapper composes, or the web process dies at its first frame. 0 on
- * the Vu+ too, whose older driver is not known to work with Skia;
+ * TextureMapper composes, or the web process dies at its first frame.
  * WPE_STB_SKIA=0 or 1 in the environment overrides it. */
 int wpe_stb_skia_composition(void);
 

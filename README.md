@@ -143,8 +143,9 @@ Tested on an hd51 (Broadcom, nxpl) with neutrino: ZDF mediathek and the KiKA
 player (ARD mediathek) - pages, navigation, videos on the receiver's player
 (play, pause, back, end), quitting. libwpe-hbbtv as a second view of another
 WPE browser on the same box (its own web process and window): ZDF start
-application and mediathek with video, the content filter. The Mali backend
-builds but has not run on a box yet; neither has a Vu+, nor the v3d backend.
+application and mediathek with video, the content filter. On a Vu+
+(Ultimo 4K) Skia composes too. The v3d backend builds but has not run on a
+box yet.
 
 ## License
 

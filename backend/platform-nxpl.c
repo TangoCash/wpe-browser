@@ -42,7 +42,6 @@ static const struct {
 };
 static int (*join)(const void *settings);
 static const char *join_name;
-static int nxclient;
 
 /* the GL driver first: libnxpl takes its BEGL_* functions from it */
 static int probe(void)
@@ -57,7 +56,6 @@ static int probe(void)
 			break;
 	if (!nexus || !(lib = platform_load("libnxpl.so")))
 		return 0;
-	nxclient = i;
 	join_name = servers[i].join;
 	NXPL_RegisterNexusDisplayPlatform = platform_sym(lib, "NXPL_RegisterNexusDisplayPlatform");
 	NXPL_GetDefaultNativeWindowInfoEXT = platform_sym(lib, "NXPL_GetDefaultNativeWindowInfoEXT");
@@ -125,12 +123,12 @@ static void views_closed(void)
 {
 }
 
-/* hd5x: Skia composes fine. The only setup known to run on a Vu+ (older
- * driver) composes with TextureMapper; whether Skia works there too is open
- * (WPE_STB_SKIA=1 tries it) */
+/* Skia composes on the hd5x and the Vu+ alike. With TextureMapper the Vu+
+ * (Ultimo 4K) brought back an old picture, whole or its upper half, when the
+ * last frame of a page had nothing left to paint, and kept it on the screen */
 static int skia_composition(void)
 {
-	return !nxclient;
+	return 1;
 }
 
 const struct platform platform_nxpl = {

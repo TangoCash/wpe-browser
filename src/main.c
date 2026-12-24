@@ -181,27 +181,61 @@ static struct {
 } start;
 
 /* --red: a moment after the page has loaded, when it has its key handlers;
- * once more from the start when the page leads on to another one until then,
- * not at all when the viewer was faster with a key */
+ * once more from the start when the page leads on to another one until then.
+ * A viewer who presses RED until then wants just that and is ahead of the
+ * page: it is the RED that comes anyway, not a second one that closes what
+ * the first opened. The same goes for a RED just after it, pressed before the
+ * viewer could see what it did. Any other key takes over, and no RED is sent. */
+#define RED_LOADED_MS 1500
+#define RED_WAIT_MS 10000 /* the viewer waits for a page that never finishes */
+#define RED_AFTER_US (1500 * 1000)
 static gboolean red;
+static gboolean red_held; /* the viewer's RED that was kept back is still down */
 static guint red_id;
+static gint64 red_sent;
 
 static gboolean send_red(gpointer d)
 {
 	(void)d;
 	red_id = 0;
 	red = FALSE;
+	red_sent = g_get_monotonic_time();
 	hbbtv_view_key(view, KEY_RED, 1);
 	hbbtv_view_key(view, KEY_RED, 0);
 	return G_SOURCE_REMOVE;
 }
 
-void browser_key_pressed(void)
+static void cancel_red(void)
 {
 	red = FALSE;
 	if (red_id)
 		g_source_remove(red_id);
 	red_id = 0;
+}
+
+gboolean browser_keep_key(int code, int value)
+{
+	if (red_held && code == KEY_RED && value != 1) {
+		red_held = value != 0;
+		return TRUE;
+	}
+	if (code == KEY_RED && value == 1 && red_sent && g_get_monotonic_time() - red_sent < RED_AFTER_US) {
+		red_held = TRUE;
+		return TRUE;
+	}
+	if (!red)
+		return FALSE;
+	/* let go or held on since before the start: the page never saw it go down */
+	if (value != 1)
+		return TRUE;
+	if (code == KEY_RED && view) {
+		red_held = TRUE;
+		if (!red_id)
+			red_id = g_timeout_add(RED_WAIT_MS, send_red, NULL);
+		return TRUE;
+	}
+	cancel_red();
+	return FALSE;
 }
 
 static void on_loaded(WebKitWebView *v, WebKitLoadEvent e, gpointer d)
@@ -211,7 +245,7 @@ static void on_loaded(WebKitWebView *v, WebKitLoadEvent e, gpointer d)
 		return;
 	if (red_id)
 		g_source_remove(red_id);
-	red_id = e == WEBKIT_LOAD_FINISHED ? g_timeout_add(1500, send_red, NULL) : 0;
+	red_id = e == WEBKIT_LOAD_FINISHED ? g_timeout_add(RED_LOADED_MS, send_red, NULL) : 0;
 }
 
 /* the application ends itself */
@@ -380,7 +414,7 @@ int main(int argc, char **argv)
 
 	fprintf(stderr, "quit\n");
 	input_stop();
-	browser_key_pressed(); /* no RED any more */
+	cancel_red();
 	unlink(command_fifo);
 	if (view) {
 		hbbtv_view_stop_player(view);

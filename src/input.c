@@ -63,8 +63,7 @@ static void key_event(unsigned short code, int value)
 			hand_to_neutrino(code);
 		return;
 	}
-	browser_key_pressed();
-	if (view)
+	if (!browser_keep_key(code, value) && view)
 		hbbtv_view_key(view, code, value);
 }
 

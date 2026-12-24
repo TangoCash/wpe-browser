@@ -8,8 +8,9 @@ extern WebKitWebView *view;
 
 /* main.c */
 void browser_quit(void);
-/* the viewer uses the remote: no RED from --red any more */
-void browser_key_pressed(void);
+/* a key of the remote (value 1 down, 2 repeated, 0 up): TRUE when it is not
+ * for the page, as the RED of --red is still to come */
+gboolean browser_keep_key(int code, int value);
 
 /* input.c: the input devices, grabbed while the browser runs; the keys go
  * to the page (hbbtv_view_key), MENU and POWER quit, volume and mute go to

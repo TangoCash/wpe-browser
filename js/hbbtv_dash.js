@@ -193,7 +193,8 @@
             durationAsUTC: function () { return player.duration(); },
             timeInDvrWindow: function () { return player.time(); },
             getDvrWindow: function () { return { start: 0, end: player.duration(), size: player.duration() }; },
-            getDVRWindowSize: function () { return player.isDynamic() ? 0 : player.duration(); },
+            // a film has no window: applications tell a live stream by it
+            getDVRWindowSize: function () { return player.isDynamic() ? 0 : Infinity; },
             getDVRSeekOffset: function (t) { return t; },
             getCurrentLiveLatency: function () { return NaN; },
             getTargetLiveDelay: function () { return NaN; },

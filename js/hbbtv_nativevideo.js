@@ -341,9 +341,29 @@
             unpunch();
             punch(el);
         } else if (depth(el) !== punchedDepth || ++punchCount % 4 === 0) {
+            // from scratch: what was hidden behind the video may hold
+            // something in front of it by now (the controls of the
+            // application), which stays invisible and is not found as long
+            // as its parent is hidden. Nothing is painted in between.
+            unpunch();
             punch(el);
         }
     }
+    // the same at once when the application changes the page
+    var repunchId = 0;
+    function repunchSoon() {
+        if (!active || !punchedFull || repunchId)
+            return;
+        repunchId = requestAnimationFrame(function () {
+            repunchId = 0;
+            if (active && punchedDepth) {
+                unpunch();
+                punch(active);
+            }
+        });
+    }
+    new MutationObserver(repunchSoon).observe(document, { childList: true, subtree: true });
+    window.addEventListener('keydown', function () { setTimeout(repunchSoon, 50); }, true);
     function unpunch() {
         punchedDepth = 0;
         punched.splice(0).forEach(function (p) {

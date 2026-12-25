@@ -1,6 +1,7 @@
 /* wpe-browser: an HbbTV browser for set-top boxes on WPE WebKit.
  *
  *   wpe-browser [options] URL
+ *   wpe-browser --web [options] [URL]
  *     --onid N --tsid N --sid N   the current service (the application's channel)
  *     --channel NAME              its name, some applications go by that
  *     --app [ORG.]APP=URL         an application of the channel (ids hexadecimal), for
@@ -17,6 +18,12 @@
  *     --screen-file PATH          the screenshot, default /tmp/wpe-browser.screen
  *     --enable-script-debugging   the polyfill's and the video script's log
  *
+ *     --web                       ordinary web pages instead of HbbTV applications: a pointer, tab
+ *                                 stops, an on-screen keyboard (web.c); without a URL it asks for one
+ *     --user-agent UA             with --web, instead of WebKit's own
+ *     --media-helper PROGRAM      with --web, what plays Media Source Extensions (player/), when it
+ *                                 is there (default PREFIX/bin/wpe-media); "" for none
+ *
  * One transparent web view, drawn by the GPU through libWPEBackend-stb
  * (backend/), the video plane of the receiver below it. What makes it an
  * HbbTV view (the polyfill's API, video on neutrino's player, the keys) is
@@ -24,6 +31,8 @@
  * The page's console goes to stderr.
  */
 #include "browser.h"
+#include "media.h"
+#include "web.h"
 
 #include <wpe-stb/wpe-stb.h>
 
@@ -48,7 +57,12 @@
 #define CACHEDIR "/tmp/wpe-browser-cache"
 #define VERSION "0.1"
 
+#ifndef MEDIAHELPER
+#define MEDIAHELPER "/usr/bin/wpe-media"
+#endif
+
 WebKitWebView *view;
+gboolean web_mode;
 static GMainLoop *loop;
 
 static const char *data_dir = DATADIR;
@@ -57,9 +71,28 @@ static WebKitNetworkSession *session;
 static const char *command_fifo = "/tmp/wpe-browser.cmd";
 static const char *screen_file = "/tmp/wpe-browser.screen";
 
+/* Web pages write their logins and settings when they are left: the page is
+ * left in order, and WebKit gets a moment to store it. Asked a second time
+ * the browser quits at once. */
+#define LEAVE_MS 1500
+
+static gboolean quit_now(gpointer d)
+{
+	(void)d;
+	g_main_loop_quit(loop);
+	return G_SOURCE_REMOVE;
+}
+
 void browser_quit(void)
 {
-	g_main_loop_quit(loop);
+	static gboolean leaving;
+	if (!web_mode || !view || leaving) {
+		g_main_loop_quit(loop);
+		return;
+	}
+	leaving = TRUE;
+	webkit_web_view_load_uri(view, "about:blank");
+	g_timeout_add(LEAVE_MS, quit_now, NULL);
 }
 
 static gboolean on_signal(gpointer d)
@@ -131,10 +164,14 @@ static void command(const char *line)
 {
 	if (!view)
 		return;
-	if (!strcmp(line, "screenshot"))
-		webkit_web_view_get_snapshot(view, WEBKIT_SNAPSHOT_REGION_VISIBLE, WEBKIT_SNAPSHOT_OPTIONS_TRANSPARENT_BACKGROUND, NULL,
-					     snapshot_done, NULL);
-	else if (g_str_has_prefix(line, "js "))
+	if (!strcmp(line, "screenshot")) {
+		/* with the page's background as it is shown: white in the web mode */
+		WebKitColor background;
+		webkit_web_view_get_background_color(view, &background);
+		webkit_web_view_get_snapshot(view, WEBKIT_SNAPSHOT_REGION_VISIBLE,
+					     background.alpha < 1 ? WEBKIT_SNAPSHOT_OPTIONS_TRANSPARENT_BACKGROUND : WEBKIT_SNAPSHOT_OPTIONS_NONE,
+					     NULL, snapshot_done, NULL);
+	} else if (g_str_has_prefix(line, "js "))
 		webkit_web_view_evaluate_javascript(view, line + 3, -1, NULL, NULL, NULL, eval_done, NULL);
 	else if (*line)
 		fprintf(stderr, "unknown command \"%s\"\n", line);
@@ -178,6 +215,7 @@ static struct {
 	HbbtvOptions options;
 	const char *url;
 	unsigned width, height;
+	unsigned view_width, view_height; /* what the display makes of it */
 } start;
 
 /* --red: a moment after the page has loaded, when it has its key handlers;
@@ -251,20 +289,41 @@ static void on_loaded(WebKitWebView *v, WebKitLoadEvent e, gpointer d)
 /* the application ends itself */
 static void on_close(WebKitWebView *v, gpointer d)
 {
-	(void)v; (void)d;
-	browser_quit();
+	(void)d;
+	/* a window a page opened for itself took its place: back to that */
+	if (web_mode)
+		webkit_web_view_go_back(v);
+	else
+		browser_quit();
+}
+
+/* --web without an address: asked for on the empty page */
+static void on_blank(WebKitWebView *v, WebKitLoadEvent e, gpointer d)
+{
+	if (e != WEBKIT_LOAD_FINISHED)
+		return;
+	g_signal_handlers_disconnect_by_func(v, on_blank, d);
+	web_address();
 }
 
 static void start_view(WebKitUserContentFilter *filter, void *d)
 {
 	(void)d;
 	start.options.filter = filter;
-	WebKitWebViewBackend *backend = webkit_web_view_backend_new(wpe_stb_view_backend_create(start.width, start.height), NULL, NULL);
+	struct wpe_view_backend *wpe = wpe_stb_view_backend_create(start.width, start.height);
+	WebKitWebViewBackend *backend = webkit_web_view_backend_new(wpe, NULL, NULL);
 	view = hbbtv_view_new(backend, NULL, session, &start.options);
 	if (filter)
 		webkit_user_content_filter_unref(filter);
 	g_signal_connect(view, "close", G_CALLBACK(on_close), NULL);
 	g_signal_connect(view, "load-changed", G_CALLBACK(on_loaded), NULL);
+	if (web_mode) {
+		web_start(view, wpe, start.view_width, start.view_height, data_dir, start.options.lang);
+		if (!start.url) {
+			start.url = "about:blank";
+			g_signal_connect(view, "load-changed", G_CALLBACK(on_blank), NULL);
+		}
+	}
 	if (!hbbtv_view_load(view, start.url))
 		browser_quit();
 }
@@ -296,8 +355,9 @@ static void usage(const char *name)
 	fprintf(stderr,
 		"usage: %s [--onid N --tsid N --sid N] [--channel NAME] [--app [ORG.]APP=URL]... [--red] [--lang LANG] [--size WxH]\n"
 		"       [--data DIR] [--profile DIR]\n"
-		"       [--command-fifo PATH] [--screen-file PATH] [--enable-script-debugging] [--allow-local] URL\n",
-		name);
+		"       [--command-fifo PATH] [--screen-file PATH] [--enable-script-debugging] [--allow-local] URL\n"
+		"       %s --web [--user-agent UA] [--media-helper PROGRAM] [--lang LANG] ... [URL]\n",
+		name, name);
 }
 
 int main(int argc, char **argv)
@@ -306,6 +366,7 @@ int main(int argc, char **argv)
 	int onid = -1, tsid = -1, sid = -1;
 	unsigned width = 1280, height = 720;
 	gboolean debug = FALSE, allow_local = FALSE;
+	const char *user_agent = NULL, *media_helper = MEDIAHELPER;
 	const char **apps = g_new0(const char *, argc);
 	int n_apps = 0;
 
@@ -318,6 +379,8 @@ int main(int argc, char **argv)
 			allow_local = TRUE;
 		else if (!strcmp(a, "--red"))
 			red = TRUE;
+		else if (!strcmp(a, "--web"))
+			web_mode = TRUE;
 		else if (!strcmp(a, "--help") || !strcmp(a, "-h")) {
 			usage(argv[0]);
 			return 0;
@@ -340,6 +403,10 @@ int main(int argc, char **argv)
 				lang = v;
 			else if (!strcmp(a, "--size"))
 				sscanf(v, "%ux%u", &width, &height);
+			else if (!strcmp(a, "--user-agent"))
+				user_agent = v;
+			else if (!strcmp(a, "--media-helper"))
+				media_helper = v;
 			else if (!strcmp(a, "--data"))
 				data_dir = v;
 			else if (!strcmp(a, "--profile"))
@@ -357,7 +424,7 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
-	if (!url) {
+	if (!url && !web_mode) {
 		usage(argv[0]);
 		return 1;
 	}
@@ -375,7 +442,7 @@ int main(int argc, char **argv)
 	setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt", 0);
 
 	fprintf(stderr, "wpe-browser " VERSION " (WPE WebKit %u.%u.%u): %s, page %ux%u\n", webkit_get_major_version(),
-		webkit_get_minor_version(), webkit_get_micro_version(), url, width, height);
+		webkit_get_minor_version(), webkit_get_micro_version(), url ? url : "no address yet", width, height);
 
 	wpe_loader_init(WPE_STB_BACKEND_LIBRARY);
 	loop = g_main_loop_new(NULL, FALSE);
@@ -391,10 +458,22 @@ int main(int argc, char **argv)
 	start.options.apps = apps;
 	start.options.debug = debug;
 	start.options.view_width = view_width;
+	start.view_width = view_width;
+	start.view_height = view_height;
 	/* neutrino's API; the token from whoever started the browser */
 	start.options.api_port = 80;
 	start.options.api_path = "/api/v1/hbbtv";
 	start.options.api_token = getenv("HBBTV_TOKEN");
+	if (web_mode) {
+		red = FALSE;
+		start.options.web = TRUE;
+		start.options.user_agent = user_agent;
+		/* what the page's CDM keeps goes with the rest of the profile */
+		if (media_start(media_helper, profile_dir, debug)) {
+			start.options.media_port = media_port();
+			start.options.media_token = media_token();
+		}
+	}
 	session = session_new();
 	start.url = url;
 	start.width = width;
@@ -416,10 +495,12 @@ int main(int argc, char **argv)
 	input_stop();
 	cancel_red();
 	unlink(command_fifo);
+	web_stop();
 	if (view) {
 		hbbtv_view_stop_player(view);
 		g_object_unref(view);
 	}
+	media_stop();
 	g_object_unref(session);
 	g_free(apps);
 	return 0;

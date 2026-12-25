@@ -3,7 +3,8 @@
 An HbbTV browser for Linux set-top boxes, on [WPE WebKit](https://wpewebkit.org/)
 (2.54, libwpe API). It shows the broadcaster's HbbTV application of the current
 channel on a transparent page above the TV picture and plays the application's
-videos on the receiver's own decoders.
+videos on the receiver's own decoders. With `--web` it shows ordinary web pages
+instead, made usable with the remote control, see [Web pages](#web-pages).
 
 Made for receivers running [neutrino](https://github.com/neutrino-images); the
 backend covers the Broadcom (Nexus, e.g. hd51, Vu+ 4K; v3dplatform, e.g. the
@@ -15,13 +16,16 @@ Edision OS mio 4K) and HiSilicon (Mali-450, e.g. hd60, hd61) boxes.
 |------|------|
 | `backend/` | `libWPEBackend-stb.so`, a libwpe backend: WebKit renders with EGL straight into a native window of the box's GL driver. One build serves all boxes: the driver libraries are opened at run time (no link to any), and the platform is the first whose driver is there (`WPE_STB_PLATFORM=nxpl|v3d|mali` or the build's `PLATFORM=` fixes it). nxpl: an NXPL window on the Broadcom graphics plane, scaled to the display; each window takes the first free nxpl client ID, so several views or browsers can be on the display at once, a later one above; on the Vu+, whose driver has no `libnexus`, it joins the Nexus server with `NxClient_Join` of `libdvb_client`, and TextureMapper composes instead of Skia (`WPE_STB_SKIA=1` tries Skia, `0` does without it on any box). v3d: a V3D window of the v3dplatform layer (Broadcom drivers without Nexus, e.g. Edision), which renders into `/dev/fb0` as Mali does: as large as the framebuffer, unscaled (one view at a time). mali: an fbdev window on `/dev/fb0` (Mali-450, GLES 2.0), as large as the framebuffer (one view at a time). |
 | `src/hbbtv.c` | `libwpe-hbbtv.a` (`<wpe-hbbtv/hbbtv.h>`): what makes a web view an HbbTV one - the scripts, the XHTML type, the keys, the player bridge, the content filter - for other WPE browsers too (an HbbTV view next to their own). |
+| `src/web.c`, `js/web_nav.js` | The web mode: tab stops, pointer, on-screen keyboard, address field, scrolling. |
+| `src/media.c`, `js/web_mse.js` | The web mode's Media Source and Encrypted Media Extensions, on the media helper. |
+| `player/` | `wpe-media`, the media helper: an optional program of its own (GPL) that plays what a page appends, with libeplayer3. |
 | `src/` (the rest) | `wpe-browser`: options, the remote control, screenshots. |
 | `js/hbbtv_polyfill.js` | The HbbTV/OIPF API (application manager, keysets, video/broadcast and A/V control objects), from [openhbbtvbrowser](https://github.com/oe-alliance/openhbbtvbrowser) (MIT, `js/LICENSE.openhbbtvbrowser`); changed: no dash.js player when the receiver plays the video, and dash.js (1.7 MB of the 2.2 MB bundle, run at the start of every document) left out by `js/strip-dashjs.py`: WebKit has no media backend here. |
 | `js/xmlhttprequest_quirks.js` | URL fixes of some applications, from openhbbtvbrowser. |
 | `js/hbbtv_dash.js` | A stand-in for dash.js: applications that bring their own would need Media Source Extensions, which WebKit does not have here; the manifest goes to the receiver's player instead. |
 | `js/hbbtv_xhtml.js` | Applications come as `application/vnd.hbbtv.xhtml+xml`; the browser shows that type as XML, and this script makes `createElement()` create XHTML elements there. |
 | `js/hbbtv_nativevideo.js` | `<video>`/`<audio>` on the receiver's player, see below. |
-| `neutrino/` | `hbbtv.lua`: the neutrino plugin that starts the browser with the application of the channel's AIT. |
+| `neutrino/` | The neutrino plugins: `hbbtv.lua` starts the browser with the application of the channel's AIT, `webbrowser.lua` ("Internet") in the web mode. |
 
 ## Video
 
@@ -53,6 +57,52 @@ goes to the application first, then to the history; with neither left, a hint
 shows how to quit. MENU and POWER quit. Volume and mute are handed to neutrino
 (its event socket `/tmp/neutrino.sock`), which handles them as always.
 
+These are the keys of HbbTV applications; the web mode has its own.
+
+## Web pages
+
+`wpe-browser --web [URL]` is for ordinary pages: no HbbTV API, WebKit's own
+user agent (`--user-agent` for another), WebKit's web security on, a white
+background where the page has none. Without a URL it asks for an address.
+
+| Key | What |
+|-----|------|
+| arrows | the tab stops: right and left go to the next and the one before, up and down to what lies there |
+| OK | follows a link, presses a button, ticks a box; opens the on-screen keyboard in a text field and the choices of a list |
+| BLUE | tab stops or pointer: the arrows move it, faster when held, OK clicks |
+| YELLOW | another address |
+| CH+ CH-, page up and down | scroll |
+| EXIT, BACK | close the keyboard or list, leave full screen, the page before; then a hint how to quit |
+| play/pause, rewind, forward | space, left and right arrow, as most players on the web have it |
+| MENU, POWER | quit |
+
+While the on-screen keyboard is open the arrows move in it only. A USB
+keyboard types directly (German layout, as the on-screen one). Pages get real
+pointer and key events, so frames of other sites work as well.
+
+`<video>` with a file or an HLS or DASH address plays on neutrino's player as
+described above. Pages that feed the video themselves (Media Source
+Extensions, most of the large sites) need the media helper `wpe-media`, which
+the browser starts and ends (`--media-helper PROGRAM`, `""` for none). It keeps
+the segments in memory (up to 48 MB) and plays them on the decoders;
+neutrino hands these over for as long, and live TV comes back afterwards. It
+listens on a loopback port of its own and wants a token made up at each start.
+
+If Google's Widevine CDM is on the box (libeplayer3 looks for
+`/var/tuxbox/config/widevine/libwidevinecdm.so`; it is not part of this
+project), pages also find Encrypted Media Extensions. They are told what is
+there: software decryption (`SW_SECURE_CRYPTO`), no HDCP. Decrypted media goes
+to the decoder and nowhere else.
+
+Limits:
+
+- WebKit runs without a JIT on 32 bit ARM: large sites start slowly;
+- Media Source: MP4 with H.264 (up to level 4.2) and AAC, AC-3 or E-AC-3, normal
+  speed only, one video at a time;
+- services that ask for a certified device or a higher security level refuse to
+  play, or play in low quality only;
+- addresses in the home network need `--allow-local`, see below.
+
 ## The local network
 
 The applications come from the internet. A content filter keeps them away from
@@ -80,6 +130,8 @@ wpe-browser [--onid N --tsid N --sid N] [--channel NAME] [--app [ORG.]APP=URL]..
             [--data /usr/share/wpe-browser] [--profile /var/tuxbox/config/wpe-browser]
             [--command-fifo PATH] [--screen-file PATH] [--enable-script-debugging]
             [--allow-local] URL
+wpe-browser --web [--user-agent UA] [--media-helper /usr/bin/wpe-media]
+            [--lang DEU] [--size ...] [--data ...] ... [URL]
 ```
 
 `--app`, once for each application the channel signals (ids hexadecimal), is what
@@ -128,8 +180,17 @@ make install-wpe-browser-plugin DESTDIR=...
 
 `install-wpe-browser-plugin` puts the plugin into neutrino's plugin directory
 (`NEUTRINO_PLUGINDIR`, default `/usr/share/tuxbox/neutrino/plugins`, whatever
-the `PREFIX`), pointed at `$(PREFIX)/bin/wpe-browser`. It is `hbbtv.lua`, as
-openhbbtvbrowser's plugin, and replaces that.
+the `PREFIX`), pointed at `$(PREFIX)/bin/wpe-browser`. `hbbtv.lua` is named as
+openhbbtvbrowser's plugin and replaces that.
+
+The media helper is built on its own; it needs FFmpeg, libcurl, zlib, OpenSSL and
+the sources of libeplayer3 from
+[TangoCash's libstb-hal](https://github.com/TangoCash/tc-libstb-hal):
+
+```
+make -C player CC=... CXX=... CFLAGS=... LDFLAGS=... LIBEPLAYER3=/path/to/libstb-hal/libeplayer3
+make -C player install DESTDIR=... PREFIX=/usr
+```
 
 `BACKEND=installed` builds the browser only, against a `libWPEBackend-stb`
 installed on its own. A WebKit configuration that fits (no GStreamer, XSLT, WPE
@@ -144,11 +205,16 @@ player (ARD mediathek) - pages, navigation, videos on the receiver's player
 (play, pause, back, end), quitting. libwpe-hbbtv as a second view of another
 WPE browser on the same box (its own web process and window): ZDF start
 application and mediathek with video, the content filter. On a Vu+
-(Ultimo 4K) Skia composes too. The v3d backend builds but has not run on a
+(Ultimo 4K) Skia composes too. The web mode on the hd51: tab stops, pointer,
+on-screen keyboard, forms, lists and frames; an MP4 file on neutrino's player;
+Media Source with clear and encrypted (cenc, cbcs) test streams, jumps, pause
+and a change of quality. The sound of the media helper has not been
+checked yet. The v3d backend builds but has not run on a
 box yet.
 
 ## License
 
 MIT, see `LICENSE`. `js/hbbtv_polyfill.js` and `js/xmlhttprequest_quirks.js`:
-MIT, openhbbtvbrowser (`js/LICENSE.openhbbtvbrowser`). `neutrino/hbbtv.lua`:
-WTFPLv2.
+MIT, openhbbtvbrowser (`js/LICENSE.openhbbtvbrowser`). The plugins in `neutrino/`:
+WTFPLv2. `player/`: GPL-2.0-or-later (`player/LICENSE`), as libeplayer3, which it
+links; the browser only talks to it over a socket.

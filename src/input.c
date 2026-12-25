@@ -3,10 +3,11 @@
  * Every input device with keys is read and grabbed while the browser runs:
  * otherwise the receiver's own software would queue the keys pressed here
  * and act on them once the browser has quit. The keys go to the page
- * (hbbtv_view_key, hbbtv.c). MENU and POWER quit. Volume and mute are the
+ * (hbbtv_view_key, hbbtv.c; with --web web_key, web.c). MENU and POWER quit. Volume and mute are the
  * receiver's: they are handed to neutrino over its event socket.
  */
 #include "browser.h"
+#include "web.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -63,7 +64,9 @@ static void key_event(unsigned short code, int value)
 			hand_to_neutrino(code);
 		return;
 	}
-	if (!browser_keep_key(code, value) && view)
+	if (web_mode)
+		web_key(code, value);
+	else if (!browser_keep_key(code, value) && view)
 		hbbtv_view_key(view, code, value);
 }
 

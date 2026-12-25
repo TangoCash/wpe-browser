@@ -56,6 +56,13 @@ struct state {
 	gint64 gone_since;
 	char **apps; /* HbbtvOptions.apps */
 	gboolean loading; /* a page is on its way, not shown yet */
+	/* HbbtvOptions.web */
+	gboolean web;
+	unsigned media_port;
+	char *media_token;
+	gboolean media_playing; /* as playing, on the media helper */
+	gint media_holds; /* the receiver's player has handed over the decoders (atomic) */
+	WebKitWebView *view; /* NULL once it is gone */
 };
 
 void hbbtv_settings_for_box(WebKitSettings *settings)
@@ -83,6 +90,7 @@ static void state_clear(gpointer p)
 	g_free(s->api_path);
 	g_free(s->api_token);
 	g_strfreev(s->apps);
+	g_free(s->media_token);
 }
 
 static void state_unref(gpointer p)
@@ -99,6 +107,7 @@ static struct state *state_of(WebKitWebView *v)
 
 struct request {
 	struct state *state;
+	gboolean media; /* for the media helper, not the receiver's player */
 	char *method, *path, *body;
 	WebKitScriptMessageReply *reply;
 	JSCContext *context;
@@ -123,9 +132,10 @@ static void request_free(struct request *r)
 }
 
 /* HTTP/1.0 to the box itself; the status, the body in *answer */
-static int api(const struct state *s, const char *method, const char *path, const char *body, GString *answer)
+static int api(const struct state *s, gboolean media, const char *method, const char *path, const char *body, GString *answer)
 {
 	int status = 0;
+	const char *token = media ? s->media_token : s->api_token;
 	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (fd < 0)
 		return 0;
@@ -136,14 +146,14 @@ static int api(const struct state *s, const char *method, const char *path, cons
 	struct sockaddr_in addr;
 	memset(&addr, 0, sizeof(addr));
 	addr.sin_family = AF_INET;
-	addr.sin_port = htons(s->api_port);
+	addr.sin_port = htons(media ? s->media_port : s->api_port);
 	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
 		GString *req = g_string_new(NULL);
 		size_t len = body ? strlen(body) : 0;
-		g_string_append_printf(req, "%s %s%s HTTP/1.0\r\nHost: 127.0.0.1\r\n", method, s->api_path, path);
-		if (s->api_token && *s->api_token)
-			g_string_append_printf(req, "Authorization: Bearer %s\r\n", s->api_token);
+		g_string_append_printf(req, "%s %s%s HTTP/1.0\r\nHost: 127.0.0.1\r\n", method, media ? "" : s->api_path, path);
+		if (token && *token)
+			g_string_append_printf(req, "Authorization: Bearer %s\r\n", token);
 		if (len)
 			g_string_append(req, "Content-Type: application/json\r\n");
 		g_string_append_printf(req, "Content-Length: %zu\r\n\r\n", len);
@@ -172,13 +182,46 @@ static int api(const struct state *s, const char *method, const char *path, cons
 	return status;
 }
 
+/* The media helper needs the decoders, which the receiver's software holds
+ * for live TV. Its player closes them and locks TV before it opens a stream;
+ * one that does not open (the helper refuses it) leaves it at that until the
+ * stop, which brings TV back. No such player: nothing holds the decoders. */
+static void hold_decoders(struct state *s, gboolean hold)
+{
+	if (!g_atomic_int_compare_and_exchange(&s->media_holds, !hold, hold))
+		return;
+	if (hold) {
+		char *body = g_strdup_printf("{\"url\":\"http://127.0.0.1:%u/\"}", s->media_port);
+		api(s, FALSE, "POST", "/play", body, NULL);
+		g_free(body);
+	} else {
+		api(s, FALSE, "POST", "/stop", NULL, NULL);
+	}
+}
+
 static void request_thread(GTask *task, gpointer source, gpointer data, GCancellable *c)
 {
 	(void)source; (void)c;
 	struct request *r = data;
 	r->answer = g_string_new(NULL);
-	r->status = api(r->state, r->method, r->path, r->body, r->answer);
+	gboolean post = r->media && !strcmp(r->method, "POST");
+	if (post && !strcmp(r->path, "/play"))
+		hold_decoders(r->state, TRUE);
+	r->status = api(r->state, r->media, r->method, r->path, r->body, r->answer);
+	if (post && !strcmp(r->path, "/reset"))
+		hold_decoders(r->state, FALSE);
 	g_task_return_boolean(task, TRUE);
+}
+
+/* the web mode: the video plane lies below the page, and a page without a
+ * background of its own is white on a desk. See-through only while a video
+ * plays (the video script makes the hole in the page) */
+static void set_background(struct state *s)
+{
+	if (!s->web || !s->view)
+		return;
+	WebKitColor white = {1, 1, 1, 1}, transparent = {0, 0, 0, 0};
+	webkit_web_view_set_background_color(s->view, s->playing || s->media_playing ? &transparent : &white);
 }
 
 static void request_done(GObject *source, GAsyncResult *res, gpointer d)
@@ -187,10 +230,15 @@ static void request_done(GObject *source, GAsyncResult *res, gpointer d)
 	struct request *r = g_task_get_task_data(G_TASK(res));
 	gboolean ok = r->status >= 200 && r->status <= 299;
 	if (ok && !strcmp(r->method, "POST")) {
+		gboolean *playing = r->media ? &r->state->media_playing : &r->state->playing;
+		gboolean was = *playing;
 		if (!strcmp(r->path, "/play"))
-			r->state->playing = TRUE;
-		else if (!strcmp(r->path, "/stop"))
-			r->state->playing = FALSE;
+			*playing = TRUE;
+		/* the helper stops for every jump, the media goes with /reset */
+		else if (!strcmp(r->path, r->media ? "/reset" : "/stop"))
+			*playing = FALSE;
+		if (*playing != was)
+			set_background(r->state);
 	}
 	if (ok) {
 		g_strstrip(r->answer->str);
@@ -226,15 +274,15 @@ static gboolean valid_path(const char *p)
 	return TRUE;
 }
 
-static gboolean on_player_message(WebKitUserContentManager *m, JSCValue *value, WebKitScriptMessageReply *reply, gpointer d)
+static gboolean take_request(JSCValue *value, WebKitScriptMessageReply *reply, struct state *s, gboolean media)
 {
-	(void)m;
 	if (!jsc_value_is_object(value)) {
 		webkit_script_message_reply_return_error_message(reply, "bad request");
 		return TRUE;
 	}
 	struct request *r = g_new0(struct request, 1);
-	r->state = g_atomic_rc_box_acquire(d);
+	r->state = g_atomic_rc_box_acquire(s);
+	r->media = media;
 	r->method = property(value, "method");
 	r->path = property(value, "path");
 	r->body = property(value, "body");
@@ -252,14 +300,32 @@ static gboolean on_player_message(WebKitUserContentManager *m, JSCValue *value, 
 	return TRUE;
 }
 
+static gboolean on_player_message(WebKitUserContentManager *m, JSCValue *value, WebKitScriptMessageReply *reply, gpointer d)
+{
+	(void)m;
+	return take_request(value, reply, d, FALSE);
+}
+
+static gboolean on_media_message(WebKitUserContentManager *m, JSCValue *value, WebKitScriptMessageReply *reply, gpointer d)
+{
+	(void)m;
+	return take_request(value, reply, d, TRUE);
+}
+
 void hbbtv_view_stop_player(WebKitWebView *view)
 {
 	struct state *s = state_of(view);
-	if (!s || !s->playing)
+	if (!s || (!s->playing && !s->media_playing))
 		return;
-	s->playing = FALSE;
 	/* also brings live TV back */
-	api(s, "POST", "/stop", NULL, NULL);
+	if (s->playing)
+		api(s, FALSE, "POST", "/stop", NULL, NULL);
+	if (s->media_playing) {
+		api(s, TRUE, "POST", "/reset", NULL, NULL);
+		hold_decoders(s, FALSE);
+	}
+	s->playing = s->media_playing = FALSE;
+	set_background(s);
 }
 
 /* ---- the keys ------------------------------------------------------------ */
@@ -510,7 +576,8 @@ static void on_load_changed(WebKitWebView *v, WebKitLoadEvent e, gpointer d)
 		hbbtv_view_stop_player(v);
 	} else if (e == WEBKIT_LOAD_FINISHED) {
 		fprintf(stderr, "loaded %s\n", webkit_web_view_get_uri(v));
-		webkit_web_view_evaluate_javascript(v, kLoadedJs, -1, NULL, NULL, NULL, NULL, NULL);
+		if (!state_of(v)->web)
+			webkit_web_view_evaluate_javascript(v, kLoadedJs, -1, NULL, NULL, NULL, NULL, NULL);
 	}
 }
 
@@ -648,6 +715,26 @@ static void append_js_text(GString *out, const char *text)
 	g_free(valid);
 }
 
+/* the scripts of a web page: <video> on the receiver's player, and with the
+ * media helper Media Source Extensions on top of that */
+static void web_content(WebKitUserContentManager *ucm, const HbbtvOptions *o, struct state *s, const char *dir)
+{
+	add_script(ucm, kConsoleJs, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
+	/* for hbbtv_nativevideo.js: the page keeps its background around a video */
+	add_script(ucm, o->debug ? "window.HBBTV_WEB_PAGE=window.HBBTV_POLYFILL_DEBUG=true;" : "window.HBBTV_WEB_PAGE=true;",
+		   WEBKIT_USER_CONTENT_INJECT_TOP_FRAME);
+	if (s->media_port) {
+		webkit_user_content_manager_register_script_message_handler_with_reply(ucm, "webMedia", NULL);
+		g_signal_connect_data(ucm, "script-message-with-reply-received::webMedia", G_CALLBACK(on_media_message),
+				      g_atomic_rc_box_acquire(s), (GClosureNotify)(void (*)(void))state_unref, 0);
+		/* taken by hbbtv_nativevideo.js, removed by web_mse.js */
+		add_script(ucm, "window.__webMedia={};", WEBKIT_USER_CONTENT_INJECT_TOP_FRAME);
+	}
+	add_script_file(ucm, dir, "hbbtv_nativevideo.js", WEBKIT_USER_CONTENT_INJECT_TOP_FRAME);
+	if (s->media_port)
+		add_script_file(ucm, dir, "web_mse.js", WEBKIT_USER_CONTENT_INJECT_TOP_FRAME);
+}
+
 static WebKitUserContentManager *content(const HbbtvOptions *o, struct state *s)
 {
 	const char *dir = o->data_dir ? o->data_dir : DATADIR;
@@ -660,6 +747,10 @@ static WebKitUserContentManager *content(const HbbtvOptions *o, struct state *s)
 	webkit_user_content_manager_register_script_message_handler(ucm, "hbbtvApp", NULL);
 	if (o->filter)
 		webkit_user_content_manager_add_filter(ucm, o->filter);
+	if (o->web) {
+		web_content(ucm, o, s, dir);
+		return ucm;
+	}
 	add_script(ucm, kCloseJs, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME);
 	add_script(ucm, kConsoleJs, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
 	/* what the polyfill reads: the channel, the language, its log */
@@ -702,18 +793,24 @@ WebKitWebView *hbbtv_view_new(WebKitWebViewBackend *backend, WebKitWebView *rela
 	s->api_token = g_strdup(o->api_token);
 	s->pause_next = TRUE;
 	s->apps = g_strdupv((char **)o->apps);
+	s->web = o->web;
+	if (o->web) {
+		s->media_port = o->media_port;
+		s->media_token = g_strdup(o->media_token);
+	}
 
 	WebKitSettings *settings = webkit_settings_new_with_settings(
 		"enable-write-console-messages-to-stdout", FALSE,
 		"enable-developer-extras", FALSE,
 		"enable-spatial-navigation", TRUE,
 		"media-playback-requires-user-gesture", FALSE,
-		"disable-web-security", TRUE,
+		"disable-web-security", !o->web,
 		"javascript-can-open-windows-automatically", TRUE,
 		"enable-page-cache", FALSE,
 		NULL);
 	hbbtv_settings_for_box(settings);
-	char *ua = g_strdup_printf("%s HbbTV/1.4.1 (+DRM;;;;;) SmartTV2015", webkit_settings_get_user_agent(settings));
+	char *ua = o->web ? g_strdup(o->user_agent ? o->user_agent : webkit_settings_get_user_agent(settings))
+			  : g_strdup_printf("%s HbbTV/1.4.1 (+DRM;;;;;) SmartTV2015", webkit_settings_get_user_agent(settings));
 	webkit_settings_set_user_agent(settings, ua);
 	g_free(ua);
 
@@ -737,8 +834,11 @@ WebKitWebView *hbbtv_view_new(WebKitWebViewBackend *backend, WebKitWebView *rela
 	g_object_unref(ucm);
 	g_object_set_data_full(G_OBJECT(v), "wpe-hbbtv", s, state_unref);
 
+	s->view = v;
+	g_object_add_weak_pointer(G_OBJECT(v), (gpointer *)&s->view);
 	WebKitColor transparent = {0, 0, 0, 0};
 	webkit_web_view_set_background_color(v, &transparent);
+	set_background(s);
 	/* the applications are laid out for 1280x720: a larger page is zoomed,
 	   the viewport with it, so that the page still measures 1280 wide */
 	if (o->view_width > 1280) {

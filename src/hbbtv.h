@@ -46,6 +46,18 @@ typedef struct {
 	   each "[ORGANISATION.]APPLICATION=URL", the ids hexadecimal as there;
 	   NULL: none */
 	const char *const *apps;
+	/* not HbbTV but the open web: no HbbTV API and applications' quirks,
+	   WebKit's own user agent, its web security on, a white page (the
+	   video plane shows only while something plays); the videos on the
+	   receiver's player as ever. The keys are the caller's then */
+	gboolean web;
+	/* with web, instead of WebKit's own user agent; NULL: that */
+	const char *user_agent;
+	/* with web: the media helper (player/) on 127.0.0.1:media_port, for
+	   Media Source Extensions (js/web_mse.js), with "Authorization: Bearer
+	   media_token"; 0: none, the pages find no MediaSource */
+	unsigned media_port;
+	const char *media_token;
 } HbbtvOptions;
 
 /* A web view for HbbTV applications on backend. related: a view whose web
@@ -66,7 +78,7 @@ gboolean hbbtv_view_load(WebKitWebView *view, const char *uri);
  * quit. FALSE: not an HbbTV key (MENU, POWER, volume, ...): the caller's. */
 gboolean hbbtv_view_key(WebKitWebView *view, unsigned short code, int value);
 
-/* Ends what the view's page plays on the receiver's player (the page goes
+/* Ends what the view's page plays on the receiver's player or the helper (the page goes
  * away, the browser quits); synchronous. Nothing playing: nothing to do. */
 void hbbtv_view_stop_player(WebKitWebView *view);
 

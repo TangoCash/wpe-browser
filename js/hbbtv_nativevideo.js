@@ -296,12 +296,69 @@
         var r = el.getBoundingClientRect();
         return r.width >= window.innerWidth * 0.9 && r.height >= window.innerHeight * 0.9;
     }
+    // the web mode: width and height attributes size a <video>, below any
+    // style sheet of the page
+    if (window.HBBTV_WEB_PAGE) {
+        var sizes = new CSSStyleSheet(), sized = {};
+        document.adoptedStyleSheets = Array.from(document.adoptedStyleSheets).concat(sizes);
+        var sizeVideos = function () {
+            document.querySelectorAll('video[width],video[height]').forEach(function (v) {
+                var w = v.getAttribute('width'), h = v.getAttribute('height'), key = w + ' ' + h;
+                if (sized[key])
+                    return;
+                sized[key] = true;
+                var length = function (n) {
+                    return /^\s*\d+(\.\d+)?\s*%/.test(n) ? parseFloat(n) + '%' : parseFloat(n) >= 0 ? parseFloat(n) + 'px' : 'auto';
+                };
+                var match = ['width', 'height'].map(function (a) {
+                    return v.hasAttribute(a) ? '[' + a + '="' + CSS.escape(v.getAttribute(a)) + '"]' : ':not([' + a + '])';
+                }).join('');
+                sizes.insertRule(':where(video' + match + '){width:' + length(w) + ';height:' + length(h) +
+                    (w > 0 && h > 0 ? ';aspect-ratio:' + w + '/' + h : '') + '}');
+            });
+        };
+        new MutationObserver(sizeVideos).observe(document, { childList: true, subtree: true });
+    }
+
+    // the web mode: applications are laid out above the picture, ordinary
+    // pages are not, with a video in the middle of a text on white. Their
+    // backgrounds stay, but for the hole: the colour of the node in four
+    // strips around r.
+    var webPage = !!window.HBBTV_WEB_PAGE;
+    function around(node, r) {
+        var color = getComputedStyle(node).backgroundColor;
+        var clear = /^(transparent|rgba\(.*, 0\))$/;
+        if (node === document.documentElement && clear.test(color)) {
+            // the page's: the body's colour, white without one
+            color = document.body ? getComputedStyle(document.body).backgroundColor : '';
+            if (!color || clear.test(color))
+                color = '#fff';
+        }
+        if (clear.test(color))
+            return 'transparent';
+        var n = node.getBoundingClientRect(), far = 9999;
+        var x = r.left - n.left, y = r.top - n.top;
+        return [
+            [-far, -far, 3 * far, far + y],
+            [-far, y, far + x, r.height],
+            [x + r.width, y, 2 * far, r.height],
+            [-far, y + r.height, 3 * far, 99 * far]
+        ].map(function (b) {
+            return 'linear-gradient(' + color + ',' + color + ') ' + b[0] + 'px ' + b[1] + 'px / ' +
+                Math.max(0, b[2]) + 'px ' + Math.max(0, b[3]) + 'px no-repeat border-box';
+        }).join(',');
+    }
     function punch(el) {
         punchedDepth = depth(el);
         punchedFull = fullscreen(el);
-        for (var node = el; node; node = node.parentElement)
-            setStyle(node, 'background', 'transparent');
         var r = el.getBoundingClientRect();
+        var holders = [];
+        for (var node = el; node; node = node.parentElement)
+            // all colours before the first change: the page's may be the body's
+            holders.push([node, webPage && !punchedFull && node !== el ? around(node, r) : 'transparent']);
+        holders.forEach(function (h) {
+            setStyle(h[0], 'background', h[1]);
+        });
         if (r.width <= 0 || r.height <= 0)
             return;
         // elementsFromPoint skips elements without pointer events
@@ -352,7 +409,7 @@
     // the same at once when the application changes the page
     var repunchId = 0;
     function repunchSoon() {
-        if (!active || !punchedFull || repunchId)
+        if (!active || (!punchedFull && !webPage) || repunchId)
             return;
         repunchId = requestAnimationFrame(function () {
             repunchId = 0;
@@ -364,6 +421,13 @@
     }
     new MutationObserver(repunchSoon).observe(document, { childList: true, subtree: true });
     window.addEventListener('keydown', function () { setTimeout(repunchSoon, 50); }, true);
+    if (webPage)
+        window.addEventListener('scroll', repunchSoon, true);
+    // the web mode's Media Source Extensions (web_mse.js) make the same holes
+    if (window.__webMedia) {
+        window.__webMedia.punch = punch;
+        window.__webMedia.unpunch = unpunch;
+    }
     function unpunch() {
         punchedDepth = 0;
         punched.splice(0).forEach(function (p) {

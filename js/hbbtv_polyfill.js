@@ -144,12 +144,23 @@ class OipfAVControlMapper {
      */
     constructor(node, isDashVideo) {
         this.avControlObject = node;
+        this.avControlObject.playState = 0; // stopped
         this.isDashVideo = isDashVideo;
 
-        const originalDataAttribute = this.avControlObject.data;
+        // no data attribute, or an empty one (data = "" of an application that
+        // lets go of its player): nothing to play. The property would be the
+        // address of the page then. Nor the address set below, which comes along
+        // when an application copies its objects as text (innerHTML).
+        this.sourceOfObject = () => {
+            const data = this.avControlObject.getAttribute('data') ? this.avControlObject.data : '';
+            return data.indexOf("http://google.com/400") === 0 ? '' : data;
+        };
+        const originalDataAttribute = this.sourceOfObject();
         // let video playback fail. Modern browsers don't support any handling of media events and methods on <object type="" data=""> tags
         // setting data to unknown url will cause a GET 40x.. found no better solution yet to disable playback
-        this.avControlObject.data = "http://google.com/400";
+        if (originalDataAttribute) {
+            this.avControlObject.data = "http://google.com/400";
+        }
         this.videoElement = document.createElement('video'); // setup artificial video tag
         this.videoElement.setAttribute('id', 'hbbtv-polyfill-video-player');
         this.videoElement.setAttribute('autoplay', ''); // setting src will start the video and send an event
@@ -164,7 +175,7 @@ class OipfAVControlMapper {
         if (this.isDashVideo && !window.HBBTV_NATIVE_VIDEO && dashjs__WEBPACK_IMPORTED_MODULE_0__["MediaPlayer"]) {
             this.dashPlayer = Object(dashjs__WEBPACK_IMPORTED_MODULE_0__["MediaPlayer"])().create();
             this.dashPlayer.initialize(this.videoElement, originalDataAttribute, true);
-        } else {
+        } else if (originalDataAttribute) {
             this.videoElement.src = originalDataAttribute; // copy object data url to html5 video tag src attribute ...
         }
 
@@ -241,8 +252,11 @@ class OipfAVControlMapper {
 
         // if url of control object changed - change url of video object
         const handleDataChanged = (event) => { // MutationRecord
-            if (event.attributeName === "data") {
-                if (this.avControlObject.data.search("http://google.com/400") < 0) { // prevent infinite data change loop
+            if (event.attributeName === "data" && event.target === this.avControlObject) {
+                if (!this.avControlObject.getAttribute('data')) {
+                    this.videoElement.src = "";
+                    this.avControlObject.playState = 0;
+                } else if (this.sourceOfObject()) { // prevent infinite data change loop
                     this.videoElement.src = this.avControlObject.data;
                     // let video playback fail. Modern browsers don't support any handling of media events and methods on <object type="" data=""> tags
                     // setting data to unknown url will cause a GET 40x.. found no better soluttion yet to disable playback
@@ -455,49 +469,96 @@ __webpack_require__.r(__webpack_exports__);
 
 
 
-// append play method to <object> tag
-HTMLObjectElement.prototype.play = () => { };
+// The methods and properties an <object> has by its type. It gets them when the
+// page has been parsed or when it is added to it; an application that uses its
+// object before that (in a script of the page, or right after creating it) gets
+// them with the first access.
+const OBJECT_MEMBERS = [
+    // application/oipfApplicationManager, oipfConfiguration, oipfCapabilities
+    'getOwnerApplication', 'configuration', 'localSystem', 'getText', 'setText', 'xmlCapabilities', 'hasCapability',
+    'extraSDVideoDecodes', 'extraHDVideoDecodes',
+    // video/broadcast
+    'bindToCurrentChannel', 'createChannelObject', 'setChannel', 'prevChannel', 'nextChannel', 'release',
+    'currentChannel', 'getChannelConfig', 'programmes', 'getComponents', 'getCurrentActiveComponents',
+    'selectComponent', 'unselectComponent', 'setFullScreen', 'addStreamEventListener', 'removeStreamEventListener',
+    // A/V control
+    'play', 'stop', 'seek', 'playState', 'playPosition', 'playTime', 'speed', 'error'
+];
+const equipped = new WeakMap(); // object -> the type it was equipped for
+
+function mixin(source, target) {
+    for (var prop in source) {
+        if (source.hasOwnProperty(prop)) {
+            target[prop] = source[prop];
+        }
+    }
+}
+
+function equipObject(node) {
+    if (!(node instanceof HTMLObjectElement)) {
+        return;
+    }
+    const mimeType = (node.getAttribute('type') || '').toLowerCase(); // ensure lower case string comparison
+    if (!mimeType || equipped.get(node) === mimeType) {
+        return;
+    }
+    equipped.set(node, mimeType);
+
+    if (mimeType === 'application/oipfapplicationmanager') {
+        mixin(window.oipfApplicationManager, node);
+    } else if (mimeType === 'application/oipfconfiguration') {
+        mixin(window.oipfConfiguration, node);
+    } else if (mimeType === 'application/oipfcapabilities') {
+        mixin(window.oipfCapabilities, node);
+    } else if (mimeType.lastIndexOf('video/broadcast', 0) === 0) {
+        window.HBBTV_POLYFILL_DEBUG && console.log('hbbtv-polyfill: BROADCAST VIDEO PLAYER ...');
+        new _video_broadcast_embedded_object__WEBPACK_IMPORTED_MODULE_0__["OipfVideoBroadcastMapper"](node);
+    } else if (mimeType.lastIndexOf('video/mpeg4', 0) === 0 ||
+        mimeType.lastIndexOf('video/mp4', 0) === 0 ||  // h.264 video
+        mimeType.lastIndexOf('audio/mp4', 0) === 0 ||  // aac audio
+        mimeType.lastIndexOf('audio/mpeg', 0) === 0) { // mp3 audio
+        window.HBBTV_POLYFILL_DEBUG && console.log('hbbtv-polyfill: BROADBAND VIDEO PLAYER ...');
+        new _a_v_control_embedded_object__WEBPACK_IMPORTED_MODULE_1__["OipfAVControlMapper"](node);
+    } else if (mimeType.lastIndexOf('application/dash+xml', 0) === 0) { // setup mpeg dash player
+        window.HBBTV_POLYFILL_DEBUG && console.log('hbbtv-polyfill: DASH VIDEO PLAYER ...');
+        new _a_v_control_embedded_object__WEBPACK_IMPORTED_MODULE_1__["OipfAVControlMapper"](node, true);
+    }
+}
+
+OBJECT_MEMBERS.forEach((name) => {
+    Object.defineProperty(HTMLObjectElement.prototype, name, {
+        configurable: true,
+        enumerable: false,
+        get: function () {
+            equipObject(this);
+            const own = Object.getOwnPropertyDescriptor(this, name);
+            if (own) {
+                return own.get ? own.get.call(this) : own.value;
+            }
+            // every <object> has a play()
+            return name === 'play' ? () => { } : undefined;
+        },
+        set: function (value) {
+            Object.defineProperty(this, name, { value: value, writable: true, enumerable: true, configurable: true });
+        }
+    });
+});
 
 class VideoHandler {
     constructor() {
-        this.videoObj = undefined;
         this.mutationObserver = undefined;
-        this.videoBroadcastEmbeddedObject = undefined;
     }
 
     initialize() {
-        // go through all existing nodes and check if we need to inject the video player emulation
-        document.querySelectorAll('*').forEach((node) => {
-            this.checkNodeTypeAndInjectVideoMethods(node);
-        });
+        // go through all existing objects and check if we need to inject the video player emulation
+        this.equipObjects(document);
         this.watchAndHandleVideoObjectMutations();
     }
 
-    checkNodeTypeAndInjectVideoMethods(node) {
-        let mimeType = node.type;
-        if (!node.type){
-            return;  
-        } 
-        mimeType = mimeType.toLowerCase(); // ensure lower case string comparison
-
-        if (mimeType.lastIndexOf('video/broadcast', 0) === 0) {
-            window.HBBTV_POLYFILL_DEBUG && console.log('hbbtv-polyfill: BROADCAST VIDEO PLAYER ...');
-            window.signalopenhbbtvbrowser("OipfVideoBroadcastEmbeddedObject");
-            this.videoBroadcastEmbeddedObject = new _video_broadcast_embedded_object__WEBPACK_IMPORTED_MODULE_0__["OipfVideoBroadcastMapper"](node);
-        }
-        if (mimeType.lastIndexOf('video/mpeg4', 0) === 0 ||
-            mimeType.lastIndexOf('video/mp4', 0) === 0 ||  // h.264 video
-            mimeType.lastIndexOf('audio/mp4', 0) === 0 ||  // aac audio
-            mimeType.lastIndexOf('audio/mpeg', 0) === 0) { // mp3 audio
-            window.HBBTV_POLYFILL_DEBUG && console.log('hbbtv-polyfill: BROADBAND VIDEO PLAYER ...');
-            window.signalopenhbbtvbrowser("OipfAVControlObject:" + node.data);
-            new _a_v_control_embedded_object__WEBPACK_IMPORTED_MODULE_1__["OipfAVControlMapper"](node);
-        }
-        // setup mpeg dash player
-        if(mimeType.lastIndexOf('application/dash+xml', 0) === 0){
-            window.HBBTV_POLYFILL_DEBUG && console.log('hbbtv-polyfill: DASH VIDEO PLAYER ...');
-            window.signalopenhbbtvbrowser("OipfAVControlObject:" + node.data);
-            new _a_v_control_embedded_object__WEBPACK_IMPORTED_MODULE_1__["OipfAVControlMapper"](node, true);
+    equipObjects(root) {
+        if (root.querySelectorAll) { // no text or comment
+            equipObject(root);
+            root.querySelectorAll('object').forEach(equipObject);
         }
     }
 
@@ -510,7 +571,7 @@ class VideoHandler {
         const handleChildAddedRemoved = (mutation) => {
             if (mutation.addedNodes.length > 0) {
                 mutation.addedNodes.forEach((node) => {
-                    this.checkNodeTypeAndInjectVideoMethods(node);
+                    this.equipObjects(node);
                 });
             } else if (mutation.removedNodes.length > 0) {
                 // TODO: handle object removal
@@ -528,6 +589,7 @@ class VideoHandler {
                            mutation.target; the attribute name is in
                            mutation.attributeName and its previous value is in
                            mutation.oldValue */
+                        equipObject(mutation.target);
                         break;
                 }
             });
@@ -847,31 +909,6 @@ const hbbtvFn = function () {
 
 
     // 7.16.5 Extensions for playback of selected media components -----------------
-
-    // Detect existing hbb objects and append oipf functionality
-
-    // inject properties of source into target
-    function mixin(source, target) {
-        for (var prop in source) {
-            if (source.hasOwnProperty(prop)) {
-                target[prop] = source[prop];
-            }
-        }
-    }
-    // Introspection: looking for existing objects ...
-    var objects = document.getElementsByTagName("object");
-    for (var i = 0; i < objects.length; i++) {
-        var oipfPluginObject = objects.item(i);
-        var sType = oipfPluginObject.getAttribute("type");
-        if (sType === "application/oipfApplicationManager") {
-            mixin(window.oipfApplicationManager, oipfPluginObject);
-        } else if (sType === "application/oipfConfiguration") {
-            mixin(window.oipfConfiguration, oipfPluginObject);
-        } else if (sType === "oipfCapabilities") {
-            mixin(window.oipfCapabilities, oipfPluginObject);
-            break;
-        }
-    }
 };
 
 
@@ -893,33 +930,7 @@ __webpack_require__.r(__webpack_exports__);
 
 
 
-function init() {
-    window.HBBTV_POLYFILL_DEBUG && console.log("hbbtv-polyfill: load");
-
-    window.signalopenhbbtvbrowser = function(command) {
-        document.title = command;
-    }
-
-    // intercept XMLHttpRequest
-    let cefOldXHROpen = window.XMLHttpRequest.prototype.open;
-    window.XMLHttpRequest.prototype.open = function(method, url, async, user, password) {
-        // do something with the method, url and etc.
-        window.HBBTV_POLYFILL_DEBUG && console.log("XMLHttpRequest.method: " + method);
-        window.HBBTV_POLYFILL_DEBUG && console.log("XMLHttpRequest.async: "  + async);
-        window.HBBTV_POLYFILL_DEBUG && console.log("XMLHttpRequest.url: "    + url);
-
-        url = window.cefXmlHttpRequestQuirk(url);
-
-        window.HBBTV_POLYFILL_DEBUG && console.log("XMLHttpRequest.newurl: " + url);
-        this.addEventListener('load', function() {
-            // do something with the response text
-            window.HBBTV_POLYFILL_DEBUG && console.log('XMLHttpRequest: url ' + url + ', load: ' + this.responseText);
-        });
-
-        // left out means asynchronous, but undefined would be synchronous
-        return cefOldXHROpen.call(this, method, url, arguments.length < 3 ? true : async, user, password);
-    }
-
+function apiInit() {
     // global helper namespace to simplify testing
     window.HBBTV_POLYFILL_NS = window.HBBTV_POLYFILL_NS || {
     };
@@ -941,13 +952,38 @@ function init() {
     };
     window.HBBTV_POLYFILL_NS.preferredLanguage = window.HBBTV_POLYFILL_NS.preferredLanguage || 'DEU';
 
+    Object(_hbbtv_js__WEBPACK_IMPORTED_MODULE_1__["hbbtvFn"])();
+}
+
+function init() {
+    window.HBBTV_POLYFILL_DEBUG && console.log("hbbtv-polyfill: load");
+
+    // intercept XMLHttpRequest
+    let cefOldXHROpen = window.XMLHttpRequest.prototype.open;
+    window.XMLHttpRequest.prototype.open = function(method, url, async, user, password) {
+        // do something with the method, url and etc.
+        window.HBBTV_POLYFILL_DEBUG && console.log("XMLHttpRequest.method: " + method);
+        window.HBBTV_POLYFILL_DEBUG && console.log("XMLHttpRequest.async: "  + async);
+        window.HBBTV_POLYFILL_DEBUG && console.log("XMLHttpRequest.url: "    + url);
+
+        url = window.cefXmlHttpRequestQuirk(url);
+
+        window.HBBTV_POLYFILL_DEBUG && console.log("XMLHttpRequest.newurl: " + url);
+        this.addEventListener('load', function() {
+            // do something with the response text
+            window.HBBTV_POLYFILL_DEBUG && console.log('XMLHttpRequest: url ' + url + ', load: ' + this.responseText);
+        });
+
+        // left out means asynchronous, but undefined would be synchronous
+        return cefOldXHROpen.call(this, method, url, arguments.length < 3 ? true : async, user, password);
+    }
+
     // set body position
     document.body.style.position = "absolute";
     document.body.style.width = "1280px";
     document.body.style.height = "720px";
 
     Object(_keyevent_init_js__WEBPACK_IMPORTED_MODULE_0__["keyEventInit"])();
-    Object(_hbbtv_js__WEBPACK_IMPORTED_MODULE_1__["hbbtvFn"])();
 
     new _hbb_video_handler_js__WEBPACK_IMPORTED_MODULE_2__["VideoHandler"]().initialize();
 
@@ -956,6 +992,8 @@ function init() {
 // the key codes (KeyEvent.VK_*, VK_*) at once: applications read them while
 // their scripts load and take codes of their own without them
 Object(_keyevent_init_js__WEBPACK_IMPORTED_MODULE_0__["keyEventInit"])();
+// likewise the OIPF objects: they are used by scripts of the page, too
+apiInit();
 
 if (!document.body) {
     document.addEventListener("DOMContentLoaded", init);
@@ -1098,10 +1136,18 @@ class OipfVideoBroadcastMapper {
                 player.play().catch((e) => {
                     window.HBBTV_POLYFILL_DEBUG && console.log("hbbtv-polyfill:", e, e.message, player.src);
                 });
-                oipfPluginObject.playState = 2;
                 // TODO: If there is no channel currently being presented, the OITF SHALL dispatch an event to the onPlayStateChange listener(s) whereby the state parameter is given value 0 (“ unrealized ")
             }
-            return; // TODO: must return a Channel object
+            oipfPluginObject.playState = 2;
+            return currentChannel;
+        };
+
+        // OIPF 7.13.1.3: the broadcast is no longer presented, the object stays
+        // bound to the channel. The picture goes when the application plays
+        // something of its own.
+        oipfPluginObject.stop = function () {
+            window.HBBTV_POLYFILL_DEBUG && console.log('hbbtv-polyfill: BroadcastVideo stop() ...');
+            oipfPluginObject.playState = 3;
         };
 
         oipfPluginObject.setChannel = function () {
@@ -1177,9 +1223,9 @@ class OipfVideoBroadcastMapper {
                 writable: false
             }
         });
+        // the events of the EIT are not known here: none, and the applications
+        // take the programme from their own service
         oipfPluginObject.programmes = [];
-        oipfPluginObject.programmes.push({ name: 'Event 1, umlaut \u00e4', channelId: 'ccid:dvbt.0', duration: 600, startTime: Date.now() / 1000, description: 'EIT present event is under construction' });
-        oipfPluginObject.programmes.push({ name: 'Event 2, umlaut \u00f6', channelId: 'ccid:dvbt.0', duration: 300, startTime: Date.now() / 1000 + 600, description: 'EIT following event is under construction' });
         Object.defineProperty(oipfPluginObject, 'COMPONENT_TYPE_VIDEO', { value: 0, enumerable: true });
         Object.defineProperty(oipfPluginObject, 'COMPONENT_TYPE_AUDIO', { value: 1, enumerable: true });
         Object.defineProperty(oipfPluginObject, 'COMPONENT_TYPE_SUBTITLE', { value: 2, enumerable: true });

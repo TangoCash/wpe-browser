@@ -452,8 +452,15 @@
     function startElement(el) {
         var s = state(el);
         var url = sourceOf(el);
+        // no source at all is no error for a media element: applications take
+        // it away to let go of a video and load() then (ZDF, from the trailer
+        // of a series to an episode)
+        if (!url) {
+            log('no source');
+            return;
+        }
         if (!nativeUrl(url)) {
-            log('no playable source: ' + (url || '(none)'));
+            log('no playable source: ' + url);
             s.error = { code: 4, message: 'unsupported source', MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
             fire(el, 'error');
             return;

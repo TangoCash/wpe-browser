@@ -374,14 +374,14 @@ class OipfAVControlMapper {
         videoElement && videoElement.addEventListener && videoElement.addEventListener('error', function (e) {
             window.HBBTV_POLYFILL_DEBUG && console.log('hbbtv-polyfill: error', e.message, e);
             objectElement.playState = PLAY_STATES.error;
+            // ANSI CTA-2014-B - 5.7.1.f1 - 5: set before the application is told
+            objectElement.error = 0; // 0 - A/V format not supported
             if (objectElement.onPlayStateChange) {
                 objectElement.onPlayStateChange(objectElement.playState);
             } else {
                 window.HBBTV_POLYFILL_DEBUG && console.log('hbbtv-polyfill: dispatchEvent PlayStateChange', objectElement.playState);
                 var playerEvent = new Event('PlayStateChange');
                 playerEvent.state = objectElement.playState;
-                // ANSI CTA-2014-B - 5.7.1.f1 - 5
-                objectElement.error = 0; // 0 - A/V format not supported
                 objectElement.dispatchEvent(playerEvent);
             }
         }, false);

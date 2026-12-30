@@ -22,7 +22,7 @@ B ?= build
 
 PKGS = wpe-webkit-2.0 wpe-1.0 glib-2.0 gio-2.0
 SRCS = src/main.c src/input.c src/web.c src/media.c
-JS = js/hbbtv_xhtml.js js/hbbtv_polyfill.js js/hbbtv_nativevideo.js js/hbbtv_dash.js js/xmlhttprequest_quirks.js js/web_nav.js js/web_mse.js
+JS = js/hbbtv_xhtml.js js/hbbtv_polyfill.js js/hbbtv_nativevideo.js js/hbbtv_dash.js js/hbbtv_hls.js js/xmlhttprequest_quirks.js js/web_nav.js js/web_mse.js
 
 ifeq ($(BACKEND),build)
 BACKEND_LIB = $(B)/libWPEBackend-stb.so

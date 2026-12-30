@@ -773,10 +773,12 @@ static WebKitUserContentManager *content(const HbbtvOptions *o, struct state *s)
 	/* XHTML elements in the XML documents of the applications, before
 	   anything creates elements */
 	add_script_file(ucm, dir, "hbbtv_xhtml.js", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
-	/* before the polyfill, which builds its OIPF players on <video> */
-	add_script_file(ucm, dir, "hbbtv_nativevideo.js", WEBKIT_USER_CONTENT_INJECT_TOP_FRAME);
-	/* on top of that: a stand-in for the dash.js of the pages */
-	add_script_file(ucm, dir, "hbbtv_dash.js", WEBKIT_USER_CONTENT_INJECT_TOP_FRAME);
+	/* before the polyfill, which builds its OIPF players on <video>; also in
+	   frames, where some applications have their player */
+	add_script_file(ucm, dir, "hbbtv_nativevideo.js", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
+	/* on top of that: stand-ins for the dash.js and hls.js of the pages */
+	add_script_file(ucm, dir, "hbbtv_dash.js", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
+	add_script_file(ucm, dir, "hbbtv_hls.js", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
 	add_script_file(ucm, dir, "xmlhttprequest_quirks.js", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
 	add_script_file(ucm, dir, "hbbtv_polyfill.js", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
 	return ucm;

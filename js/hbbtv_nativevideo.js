@@ -263,11 +263,84 @@
     function reset(el) {
         var s = state(el);
         s.paused = true; s.ended = false; s.time = 0; s.duration = NaN;
-        s.ready = 0; s.error = null; s.started = false; s.seeking = false;
+        s.ready = 0; s.known = false; s.error = null; s.started = false; s.seeking = false;
     }
+
+    // hbbtv_hls.js has read the playlist: what a browser knows of a source
+    // before it plays. Applications wait for it with their play().
+    window.__hbbtvMediaInfo = function (el, duration) {
+        var s = state(el);
+        if (s.ready || !sourceOf(el))
+            return;
+        s.ready = 4;
+        s.known = true;
+        if (duration > 0) {
+            s.duration = duration;
+            fire(el, 'durationchange');
+        }
+        ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough'].forEach(function (t) { fire(el, t); });
+    };
 
     var active = null;
 
+    /* ---- videos in frames ------------------------------------------- */
+
+    // An application may have its player in a frame (SPORT1): this script runs
+    // there as well. The page around it (of the same origin, or it cannot be
+    // reached) then makes the hole for the frame, leaves the live picture's
+    // window alone and stops the player when it drops the frame.
+    var frameActive = null; // the frame of this page a video plays in
+
+    function outerPage() {
+        try {
+            return window.frameElement && window.parent.__hbbtvFrameVideo || null;
+        } catch (e) {
+            return null;
+        }
+    }
+    function outerStart() {
+        var outer = outerPage();
+        if (outer)
+            outer.start(window.frameElement);
+    }
+    function outerStop() {
+        var outer = outerPage();
+        if (outer)
+            outer.stop();
+    }
+    // a box of this page in the whole page, and the size of that
+    function wholePage(r) {
+        var x = r.left, y = r.top, w = window;
+        try {
+            for (; w.frameElement; w = w.parent) {
+                var f = w.frameElement.getBoundingClientRect();
+                x += f.left + w.frameElement.clientLeft;
+                y += f.top + w.frameElement.clientTop;
+            }
+        } catch (e) {}
+        return { left: x, top: y, right: x + r.width, bottom: y + r.height, pageWidth: w.innerWidth, pageHeight: w.innerHeight };
+    }
+    window.__hbbtvFrameVideo = {
+        start: function (frame) {
+            if (active)
+                stopElement(active);
+            unpunch();
+            frameActive = frame;
+            punch(frame);
+            outerStart();
+        },
+        moved: function () {
+            if (frameActive)
+                repunch(frameActive);
+        },
+        stop: function () {
+            if (!frameActive)
+                return;
+            frameActive = null;
+            unpunch();
+            outerStop();
+        }
+    };
     // the picture lies below the whole page: while it plays, nothing may
     // paint over its place from below - the element and everything holding
     // it, and whatever lies behind it, which a browser drawing the video
@@ -409,13 +482,13 @@
     // the same at once when the application changes the page
     var repunchId = 0;
     function repunchSoon() {
-        if (!active || (!punchedFull && !webPage) || repunchId)
+        if (!(active || frameActive) || (!punchedFull && !webPage) || repunchId)
             return;
         repunchId = requestAnimationFrame(function () {
             repunchId = 0;
-            if (active && punchedDepth) {
+            if ((active || frameActive) && punchedDepth) {
                 unpunch();
-                punch(active);
+                punch(active || frameActive);
             }
         });
     }
@@ -445,6 +518,7 @@
             log('stop ' + new Error().stack.split('\n').slice(2, 5).join(' | '));
             active = null;
             playerStop();
+            outerStop();
         }
         state(el).started = false;
     }
@@ -467,7 +541,10 @@
         }
         if (active && active !== el)
             stopElement(active);
+        if (frameActive)
+            window.__hbbtvFrameVideo.stop();
         active = el;
+        outerStart();
         unpunch();
         punch(el);
         s.paused = false;
@@ -649,8 +726,8 @@
         // not before the player has the stream: it would not get the window
         if (!el || !player.active)
             return;
-        var r = el.getBoundingClientRect();
-        var vw = window.innerWidth, vh = window.innerHeight;
+        var r = wholePage(el.getBoundingClientRect());
+        var vw = r.pageWidth, vh = r.pageHeight;
         var x = Math.max(0, Math.round(r.left)), y = Math.max(0, Math.round(r.top));
         var w = Math.round(Math.min(r.right, vw)) - x, h = Math.round(Math.min(r.bottom, vh)) - y;
         var key = [x, y, w, h, vw, vh].join(',');
@@ -685,6 +762,7 @@
         } else if (name === 'ended') {
             active = null;
             unpunch();
+            outerStop();
             s.started = false;
             s.paused = true;
             s.ended = true;
@@ -697,6 +775,7 @@
         } else if (name === 'error') {
             active = null;
             unpunch();
+            outerStop();
             s.started = false;
             s.paused = true;
             s.error = { code: 4, message: info, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
@@ -713,7 +792,8 @@
         var s = state(el);
         s.time = positionMs / 1000;
         var duration = durationMs > 0 ? durationMs / 1000 : Infinity;
-        if (duration !== s.duration) {
+        // the player's is that of the playlist, but for the rounding
+        if (duration !== s.duration && !(s.known && Math.abs(duration - s.duration) < 2)) {
             s.duration = duration;
             fire(el, 'durationchange');
         }
@@ -723,6 +803,9 @@
         }
         fire(el, 'timeupdate');
         repunch(el);
+        var outer = outerPage();
+        if (outer)
+            outer.moved();
         updateWindow();
     }
 
@@ -752,6 +835,9 @@
     }
 
     if (!nativeMedia) {
+        // what WebKit makes of <video>; before createElementNS() below, which
+        // createElement() of an XHTML document calls (hbbtv_xhtml.js)
+        var plain = Object.getPrototypeOf(document.createElement('video'));
         var createElement = Document.prototype.createElement;
         Document.prototype.createElement = function (name) {
             var el = createElement.apply(this, arguments);
@@ -766,6 +852,32 @@
                 upgrade(el);
             return el;
         };
+        // An element from HTML text (innerHTML, jQuery) is met here only when
+        // it is put into the page, but applications give it a source and play it
+        // before that: the first use of the interface upgrades it.
+        [HTMLMediaElement.prototype, HTMLVideoElement.prototype].forEach(function (proto) {
+            Object.getOwnPropertyNames(proto).forEach(function (name) {
+                if (name in plain)
+                    return;
+                Object.defineProperty(plain, name, {
+                    configurable: true,
+                    get: function () {
+                        if (!isMedia(this) || this.__nativeUpgraded)
+                            return undefined;
+                        upgrade(this);
+                        return this[name];
+                    },
+                    set: function (value) {
+                        if (isMedia(this) && !this.__nativeUpgraded) {
+                            upgrade(this);
+                            this[name] = value;
+                        } else {
+                            Object.defineProperty(this, name, { value: value, writable: true, enumerable: true, configurable: true });
+                        }
+                    }
+                });
+            });
+        });
     }
 
     new MutationObserver(function (mutations) {
@@ -787,6 +899,14 @@
                     if (active && (node === active || (node.contains && node.contains(active))))
                         stopElement(active);
                 });
+            // a removed frame takes its script along
+            if (frameActive)
+                m.removedNodes.forEach(function (node) {
+                    if (frameActive && (node === frameActive || (node.contains && node.contains(frameActive)))) {
+                        window.__hbbtvFrameVideo.stop();
+                        api('POST', '/stop').catch(function () {});
+                    }
+                });
         });
     }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
 
@@ -794,7 +914,12 @@
     function ready() {
         upgradeTree(document.documentElement);
         var style = document.createElement('style');
-        style.textContent = 'video { display: inline-block; background: transparent !important; }';
+        // A browser that knows the type shows an object as a box; here it is an
+        // inline element with fallback content, which width and height do not
+        // apply to (ProSieben: 100% of the TV window, 20 pixels high). Below
+        // any rule of the page.
+        style.textContent = 'video { display: inline-block; background: transparent !important; }' +
+            ':where(object[type^="video/" i]) { display: inline-block; }';
         (document.head || document.documentElement).appendChild(style);
     }
     if (document.readyState === 'loading')
@@ -815,6 +940,8 @@
     var TV_STYLE = ['-webkit-mask-image', '-webkit-mask-size', '-webkit-mask-position',
                     '-webkit-mask-repeat', '-webkit-mask-composite'];
 
+    var TV_MIN = 16;
+
     function tvObject() {
         var list = document.getElementsByTagName('object');
         for (var i = 0; i < list.length; i++) {
@@ -822,7 +949,9 @@
             if (String(o.getAttribute('type') || o.type || '').toLowerCase() !== 'video/broadcast')
                 continue;
             var r = o.getBoundingClientRect();
-            if (r.width > 0 && r.height > 0 && getComputedStyle(o).visibility !== 'hidden')
+            // a dot (1x1) is no window: applications that only need the object
+            // (123.tv, sonnenklar.TV) leave the live picture as it is with it
+            if (r.width >= TV_MIN && r.height >= TV_MIN && getComputedStyle(o).visibility !== 'hidden')
                 return o;
         }
         return null;
@@ -842,13 +971,20 @@
                 e.style.removeProperty(s[0]);
         });
     }
-    // everything of e outside the box r (page coordinates) stays
+    // everything of e outside the box r (page coordinates) stays. In per cent
+    // of e: lengths would be scaled along on a page with zoom or a transform
+    // (sonnenklar.TV: body at 66.5%)
     function maskOut(e, r) {
         var b = e.getBoundingClientRect();
+        var place = function (offset, room) {
+            return Math.abs(room) < 0.5 ? offset + 'px' : offset / room * 100 + '%';
+        };
+        if (!b.width || !b.height)
+            return;
         tv.masked.push([e, saveStyle(e, TV_STYLE)]);
         e.style.setProperty('-webkit-mask-image', 'linear-gradient(#000,#000), linear-gradient(#000,#000)', 'important');
-        e.style.setProperty('-webkit-mask-size', '100% 100%, ' + r.width + 'px ' + r.height + 'px', 'important');
-        e.style.setProperty('-webkit-mask-position', '0 0, ' + (r.left - b.left) + 'px ' + (r.top - b.top) + 'px', 'important');
+        e.style.setProperty('-webkit-mask-size', '100% 100%, ' + r.width / b.width * 100 + '% ' + r.height / b.height * 100 + '%', 'important');
+        e.style.setProperty('-webkit-mask-position', '0 0, ' + place(r.left - b.left, b.width - r.width) + ' ' + place(r.top - b.top, b.height - r.height), 'important');
         e.style.setProperty('-webkit-mask-repeat', 'no-repeat', 'important');
         e.style.setProperty('-webkit-mask-composite', 'xor', 'important');
     }
@@ -911,7 +1047,7 @@
     }
     function tvUpdate() {
         // an application video has the picture (and its own window)
-        if (active || player.active) {
+        if (active || player.active || frameActive) {
             if (tv.el)
                 tvUnmask();
             tv.el = null;
@@ -939,8 +1075,10 @@
         }
         tvWindow(x, y, w, h);
     }
-    // object boxes have no events of their own: look twice a second
-    setInterval(tvUpdate, 500);
+    // object boxes have no events of their own: look twice a second. The page
+    // itself has the live picture, not its frames.
+    if (window === window.top)
+        setInterval(tvUpdate, 500);
 
     // leaving the page ends its playback (the browser stops it too) and
     // gives the picture its full screen back
